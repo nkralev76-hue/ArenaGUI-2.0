@@ -1,5 +1,6 @@
 #include "dialogs.h"
 #include "piecepainter.h"
+#include "../core/chess.h"
 
 #include <QApplication>
 #include <QFile>
@@ -599,7 +600,7 @@ void ThemeDialog::setPieceScale(int v) { if (scale_) scale_->setValue(v); }
 NewGameDialog::NewGameDialog(EngineRegistry* registry, QWidget* parent)
     : QDialog(parent), registry_(registry) {
     setWindowTitle(tr("New Game"));
-    resize(460, 380);
+    resize(470, 480);
     auto* root = new QVBoxLayout(this);
     auto* form = new QFormLayout();
 
@@ -633,6 +634,19 @@ NewGameDialog::NewGameDialog(EngineRegistry* registry, QWidget* parent)
     form->addRow(QString(), useClock_);
     form->addRow(tr("Base time"), minutes_);
     form->addRow(tr("Increment"), increment_);
+
+    whiteOdds_ = new QComboBox(this);
+    blackOdds_ = new QComboBox(this);
+    for (QComboBox* box : {whiteOdds_, blackOdds_}) {
+        box->addItem(tr("No odds"), 0);
+        box->addItem(tr("Without a pawn"), PAWN);
+        box->addItem(tr("Without a knight"), KNIGHT);
+        box->addItem(tr("Without a bishop"), BISHOP);
+        box->addItem(tr("Without a rook"), ROOK);
+        box->addItem(tr("Without the queen"), QUEEN);
+    }
+    form->addRow(tr("White odds"), whiteOdds_);
+    form->addRow(tr("Black odds"), blackOdds_);
 
     fen_ = new QLineEdit(this);
     fen_->setPlaceholderText(tr("Leave empty for the standard start position"));
@@ -674,7 +688,46 @@ TimeControl NewGameDialog::timeControl() const {
     return tc;
 }
 
-QString NewGameDialog::startFen() const { return fen_->text().trimmed(); }
+QString NewGameDialog::startFen() const { return applyOdds(fen_->text().trimmed()); }
+
+namespace {
+// Material odds, as in Arena: the chosen side starts without one piece.
+bool removeFirstPiece(arena::Position& pos, int color, int type) {
+    for (int r = 0; r < 8; ++r) {
+        for (int f = 0; f < 8; ++f) {
+            const int sq = arena::makeSquare(f, r);
+            const int p = pos.board[sq];
+            if (!p || arena::colorOf(p) != color || arena::typeOf(p) != type) continue;
+            pos.board[sq] = 0;
+            if (type == arena::ROOK) {   // a rook that never moved cannot be removed from the FEN for free
+                if (sq == arena::parseSquare("a1")) pos.castling &= ~arena::CR_WQ;
+                else if (sq == arena::parseSquare("h1")) pos.castling &= ~arena::CR_WK;
+                else if (sq == arena::parseSquare("a8")) pos.castling &= ~arena::CR_BQ;
+                else if (sq == arena::parseSquare("h8")) pos.castling &= ~arena::CR_BK;
+            }
+            pos.hash = pos.computeHash();
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+QString NewGameDialog::applyOdds(const QString& fen) const {
+    const int whiteType = whiteOdds_->currentData().toInt();
+    const int blackType = blackOdds_->currentData().toInt();
+    if (whiteType == arena::NO_TYPE && blackType == arena::NO_TYPE) return fen;
+
+    arena::Position pos;
+    if (fen.isEmpty()) pos.setStartPos();
+    else if (!pos.setFen(fen.toStdString())) return fen;   // let the FEN check report it
+
+    bool changed = false;
+    if (whiteType != arena::NO_TYPE) changed |= removeFirstPiece(pos, arena::WHITE, whiteType);
+    if (blackType != arena::NO_TYPE) changed |= removeFirstPiece(pos, arena::BLACK, blackType);
+    if (!changed) return fen;
+    return QString::fromStdString(pos.fen());
+}
 
 // ---------------------------------------------------------------- tournament
 TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,

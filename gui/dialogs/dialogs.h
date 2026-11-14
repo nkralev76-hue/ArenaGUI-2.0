@@ -111,6 +111,7 @@ public:
 
 private:
     void syncEnabled();
+    QString applyOdds(const QString& fen) const;
     EngineRegistry* registry_;
     QComboBox* whiteKind_;
     QComboBox* blackKind_;
@@ -119,6 +120,8 @@ private:
     QSpinBox* minutes_;
     QSpinBox* increment_;
     QCheckBox* useClock_;
+    QComboBox* whiteOdds_;
+    QComboBox* blackOdds_;
     QLineEdit* fen_;
 };
 

@@ -16,6 +16,8 @@ tournaments, human vs. engine play, and full analysis support.
   check highlight, promotion picker
 - Chess clocks with configurable base time and increment, flag detection
 - Resign, draw, undo, board flip, arbitrary start positions (FEN)
+- Material odds, as in Arena: either side can start without a pawn, knight,
+  bishop, rook or queen (castling rights are adjusted when a rook is removed)
 - Move list with click-to-navigate, animated moves, optional sound
 
 **Engines**
