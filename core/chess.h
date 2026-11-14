@@ -118,6 +118,8 @@ public:
     void setStartPos();
     void setChess960StartPos(int index);
     bool setFen(const std::string& fen);
+    // UCI string for a move; in Chess960 castling is encoded as king-captures-rook.
+    std::string uciMove(Move m) const;
     std::string fen() const;
 
     bool isChess960() const { return chess960; }

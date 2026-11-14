@@ -90,6 +90,21 @@ static void assignCastleRight(Position& pos, int color, int rookSq) {
     else if (fileOf(rookSq) < fileOf(k)) { pos.castling |= (color==WHITE)?CR_WQ:CR_BQ; pos.castleRook[color][0]=int8_t(rookSq); }
 }
 
+
+std::string Position::uciMove(Move m) const {
+    if (chess960 && m.isCastle()) {
+        const int us = (board[m.from()] >= 0) ? colorOf(board[m.from()]) : stm;
+        const int sideIdx = (fileOf(m.to()) == 6) ? 1 : 0;
+        const int rFrom = castleRook[us][sideIdx];
+        if (rFrom >= 0) {
+            std::string s = squareName(m.from()) + squareName(rFrom);
+            if (m.isPromo()) s += " nbrq"[m.promo()];
+            return s;
+        }
+    }
+    return m.uci();
+}
+
 bool Position::setFen(const std::string& fen) {
     clear();
     std::istringstream ss(fen);
