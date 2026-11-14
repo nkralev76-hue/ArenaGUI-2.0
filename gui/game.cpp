@@ -14,6 +14,25 @@ Game::Game(QObject* parent) : QObject(parent) {
     tags_.date = QDate::currentDate().toString("yyyy.MM.dd");
 }
 
+
+QString Game::nagString(int nag) {
+    switch (nag) {
+    case 1: return "!";
+    case 2: return "?";
+    case 3: return "!!";
+    case 4: return "??";
+    case 5: return "!?";
+    case 6: return "?!";
+    default: return QString();
+    }
+}
+
+void Game::setNag(int ply, int nag) {
+    if (ply < 0 || ply >= nags_.size()) return;
+    nags_[ply] = nag;
+    emit positionChanged();
+}
+
 void Game::newGame(const QString& startFen, const GameTags& tags, int chess960Index) {
     stopClock();
     chess960StartIndex_ = chess960Index;
@@ -28,6 +47,7 @@ void Game::newGame(const QString& startFen, const GameTags& tags, int chess960In
     sans_.clear();
     wClockAfter_.clear();
     bClockAfter_.clear();
+    nags_.clear();
     currentPly_ = 0;
     result_ = GameResult::InProgress;
     endReason_.clear();
@@ -92,6 +112,7 @@ bool Game::play(Move m) {
     pos_.makeMove(m);
     moves_.push_back(m);
     sans_.push_back(san);
+    nags_.push_back(0);
     currentPly_ = moves_.size();
 
     if (tc_.enabled) {
@@ -202,6 +223,7 @@ void Game::undo() {
         sans_.pop_back();
         wClockAfter_.pop_back();
         bClockAfter_.pop_back();
+        nags_.pop_back();
         currentPly_ = moves_.size();
         emit positionChanged();
         if (tc_.enabled) startClock(pos_.stm);
@@ -212,6 +234,7 @@ void Game::undo() {
     sans_.pop_back();
     wClockAfter_.pop_back();
     bClockAfter_.pop_back();
+    nags_.pop_back();
     rebuildTo(moves_.size());
     emit positionChanged();
     if (tc_.enabled && !finished()) startClock(pos_.stm);
@@ -254,6 +277,7 @@ bool Game::setFen(const QString& fen, QString* error) {
     sans_.clear();
     wClockAfter_.clear();
     bClockAfter_.clear();
+    nags_.clear();
     currentPly_ = 0;
     result_ = GameResult::InProgress;
     endReason_.clear();
@@ -315,9 +339,10 @@ QString Game::pgn() const {
     QString body;
     int lineLen = 0;
     for (int i = 0; i < moves_.size(); ++i) {
+        QString san = sans_[i] + nagString(i < nags_.size() ? nags_[i] : 0);
         QString token;
-        if (i % 2 == 0) token = QString::number(i / 2 + 1) + ". " + sans_[i];
-        else token = sans_[i];
+        if (i % 2 == 0) token = QString::number(i / 2 + 1) + ". " + san;
+        else token = san;
         if (lineLen + token.size() > 78) { body += '\n'; lineLen = 0; }
         else if (lineLen) { body += ' '; ++lineLen; }
         body += token;
@@ -358,28 +383,51 @@ bool Game::loadPgn(const QString& text, QString* error) {
     }
     int bodyStart = text.lastIndexOf(']');
     QString body = bodyStart >= 0 ? text.mid(bodyStart + 1) : text;
-    body.remove(QRegularExpression("\\{[^\\}]*\\}"));
-    body.remove(QRegularExpression(";[^\n]*"));
-    body.replace(QRegularExpression("\\([^\\)]*\\)"), " ");
-    body.replace(QRegularExpression("\\d+\\.(\\.\\.)?"), " ");
-    body.replace(QRegularExpression("\\$\\d+"), " ");
-    body.replace(QRegularExpression("(1-0|0-1|1/2-1/2|\\*)"), " ");
+    body.remove(QRegularExpression(R"(\{[^\}]*\})"));
+    body.remove(QRegularExpression(R"(;[^\n]*)"));
+    body.replace(QRegularExpression(R"(\([^)]*\))"), " ");
+    body.replace(QRegularExpression(R"(\d+\.(\.\.)?)"), " ");
+    body.replace(QRegularExpression(R"((1-0|0-1|1/2-1/2|\*))"), " ");
 
-    QStringList tokens = body.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    QStringList tokens = body.split(QRegularExpression(R"(\s+)"), Qt::SkipEmptyParts);
     if (fen.isEmpty()) fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     newGame(fen, tags);
     if (variant.compare("Chess960", Qt::CaseInsensitive) == 0 ||
         variant.compare("Fischerandom", Qt::CaseInsensitive) == 0) {
-        // Ensure Chess960 mode is active even if the FEN alone did not trigger it.
         pos_.chess960 = true;
         startPos_.chess960 = true;
     }
     setTimeControl(TimeControl{});
+    auto nagFromToken = [](const QString& t) -> int {
+        if (t == "$1") return 1; if (t == "$2") return 2; if (t == "$3") return 3;
+        if (t == "$4") return 4; if (t == "$5") return 5; if (t == "$6") return 6;
+        return 0;
+    };
+    auto splitNag = [](const QString& t, int& nag) -> QString {
+        nag = 0;
+        QString s = t;
+        if (s.endsWith("!!")) { nag = 3; s.chop(2); }
+        else if (s.endsWith("??")) { nag = 4; s.chop(2); }
+        else if (s.endsWith("!?")) { nag = 5; s.chop(2); }
+        else if (s.endsWith("?!")) { nag = 6; s.chop(2); }
+        else if (s.endsWith('!')) { nag = 1; s.chop(1); }
+        else if (s.endsWith('?')) { nag = 2; s.chop(1); }
+        return s;
+    };
     for (const QString& token : tokens) {
-        if (!playSan(token)) {
+        if (token.startsWith('$')) {
+            int tn = nagFromToken(token);
+            if (tn && !moves_.isEmpty()) setNag(moves_.size() - 1, tn);
+            continue;
+        }
+        int nag = 0;
+        QString san = splitNag(token, nag);
+        if (san.isEmpty()) continue;
+        if (!playSan(san)) {
             if (error) *error = tr("Could not parse move \"%1\".").arg(token);
             return false;
         }
+        if (nag) setNag(moves_.size() - 1, nag);
     }
     if (loadedResult != GameResult::InProgress) {
         finish(loadedResult, tr("Result from PGN"));
@@ -392,6 +440,9 @@ void Game::clearHistoryKeepPosition() {
     startFen_ = QString::fromStdString(pos_.fen());
     moves_.clear();
     sans_.clear();
+    wClockAfter_.clear();
+    bClockAfter_.clear();
+    nags_.clear();
     currentPly_ = 0;
 }
 

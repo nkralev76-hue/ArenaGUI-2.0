@@ -4,6 +4,7 @@
 
 #include <QPainter>
 #include <QHeaderView>
+#include <QMenu>
 #include <QVBoxLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -133,6 +134,27 @@ MoveListWidget::MoveListWidget(QWidget* parent) : QTableWidget(parent) {
     setAlternatingRowColors(true);
     setFont(QFont(font().family(), 11));
     connect(this, &QTableWidget::cellClicked, this, &MoveListWidget::onClicked);
+    setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(this, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (!game_) return;
+        auto* it = itemAt(pos);
+        if (!it) return;
+        const int ply = it->data(Qt::UserRole).toInt();
+        if (ply <= 0) return;
+        QMenu menu(this);
+        struct N { const char* label; int nag; };
+        const N nags[] = {{"!  Good move ($1)",1},{"?  Mistake ($2)",2},{"!! Brilliant ($3)",3},{"?? Blunder ($4)",4},{"!? Interesting ($5)",5},{"?! Dubious ($6)",6}};
+        for (const auto& n : nags) {
+            QAction* a = menu.addAction(tr(n.label));
+            a->setCheckable(true);
+            a->setChecked(game_->nagAt(ply - 1) == n.nag);
+            connect(a, &QAction::triggered, this, [this, ply, nag=n.nag]() { game_->setNag(ply - 1, nag); refresh(); });
+        }
+        menu.addSeparator();
+        QAction* clear = menu.addAction(tr("Clear annotation"));
+        connect(clear, &QAction::triggered, this, [this, ply]() { game_->setNag(ply - 1, 0); refresh(); });
+        menu.exec(viewport()->mapToGlobal(pos));
+    });
 }
 
 void MoveListWidget::setGame(Game* game) {
@@ -155,7 +177,7 @@ void MoveListWidget::refresh() {
             num->setTextAlignment(Qt::AlignCenter);
             setItem(row, 0, num);
         }
-        auto* item = new QTableWidgetItem(game_->sanAt(i));
+        auto* item = new QTableWidgetItem(game_->sanAt(i) + Game::nagString(game_->nagAt(i)));
         item->setTextAlignment(Qt::AlignCenter);
         item->setData(Qt::UserRole, i + 1);
         const bool current = game_->currentPly() == i + 1;

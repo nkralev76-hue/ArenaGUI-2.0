@@ -47,7 +47,10 @@ public:
     int ply() const { return moves_.size(); }
     int currentPly() const { return currentPly_; }
     bool isAtTip() const { return currentPly_ == moves_.size(); }
-    QString sanAt(int i) const { return (i >= 0 && i < moves_.size()) ? sans_[i] : QString(); }
+    QString sanAt(int i) const { return (i >= 0 && i < sans_.size()) ? sans_[i] : QString(); }
+    int nagAt(int ply) const { return (ply >= 0 && ply < nags_.size()) ? nags_[ply] : 0; }
+    void setNag(int ply, int nag);
+    static QString nagString(int nag);
     Move moveAt(int i) const { return (i >= 0 && i < moves_.size()) ? moves_[i] : Move(); }
 
     bool play(Move m);
@@ -113,6 +116,7 @@ private:
     QStringList sans_;
     QVector<qint64> wClockAfter_;
     QVector<qint64> bClockAfter_;
+    QVector<int> nags_; // per move, 0 = none; 1=!,2=?,3=!!,4=??,5=!?,6=?!
     int currentPly_ = 0;
     GameResult result_ = GameResult::InProgress;
     QString endReason_;
