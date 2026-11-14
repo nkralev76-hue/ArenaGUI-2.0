@@ -108,11 +108,20 @@ public:
     std::vector<uint64_t> history;   // hashes of earlier positions (for repetition)
     std::vector<UndoInfo> undo;
 
+    // Chess960: rook starting squares for each castling right [color][side],
+    // side 0 = queenside (CR_*Q), side 1 = kingside (CR_*K). -1 if not available.
+    bool chess960 = false;
+    int8_t castleRook[2][2] = {{-1, -1}, {-1, -1}};
+
     Position() { clear(); }
     void clear();
     void setStartPos();
+    void setChess960StartPos(int index);
     bool setFen(const std::string& fen);
     std::string fen() const;
+
+    bool isChess960() const { return chess960; }
+    void setChess960(bool v) { chess960 = v; }
 
     int pieceAt(int sq) const { return board[sq]; }
     int king(int c) const { return kingSq[c]; }

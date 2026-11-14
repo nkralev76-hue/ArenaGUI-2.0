@@ -43,10 +43,51 @@ void Position::clear() {
     hash = 0;
     history.clear();
     undo.clear();
+    chess960 = false;
+    castleRook[WHITE][0] = castleRook[WHITE][1] = -1;
+    castleRook[BLACK][0] = castleRook[BLACK][1] = -1;
 }
 
 void Position::setStartPos() {
     setFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+}
+
+static std::string chess960BackRank(int index) {
+    char rnk[8] = {};
+    int n = index;
+    rnk[1 + 2 * (n % 4)] = 'B'; n /= 4;
+    rnk[2 * (n % 4)] = 'B'; n /= 4;
+    int q = n % 6; n /= 6;
+    int placed = 0;
+    for (int i = 0; i < 8; ++i) if (!rnk[i]) { if (placed == q) { rnk[i] = 'Q'; break; } ++placed; }
+    static const int k1[10] = {0,0,0,0,1,1,1,2,2,3};
+    static const int k2[10] = {1,2,3,4,2,3,4,3,4,4};
+    int rem[5], rn = 0;
+    for (int i = 0; i < 8; ++i) if (!rnk[i]) rem[rn++] = i;
+    rnk[rem[k1[n]]] = 'N'; rnk[rem[k2[n]]] = 'N';
+    int rem2[3], rn2 = 0;
+    for (int i = 0; i < 8; ++i) if (!rnk[i]) rem2[rn2++] = i;
+    rnk[rem2[0]] = 'R'; rnk[rem2[1]] = 'K'; rnk[rem2[2]] = 'R';
+    return std::string(rnk, rnk + 8);
+}
+
+void Position::setChess960StartPos(int index) {
+    index = std::clamp(index, 0, 959);
+    const std::string back = chess960BackRank(index);
+    std::string black = back;
+    for (char& c : black) c = char(std::tolower(static_cast<unsigned char>(c)));
+    setFen(black + "/pppppppp/8/8/8/8/PPPPPPPP/" + back + " w KQkq - 0 1");
+    chess960 = true;
+}
+
+static void assignCastleRight(Position& pos, int color, int rookSq) {
+    const int k = pos.kingSq[color];
+    if (k < 0 || rookSq < 0) return;
+    const int rank = (color == WHITE) ? 0 : 7;
+    if (rankOf(rookSq) != rank) return;
+    if (typeOf(pos.board[rookSq]) != ROOK || colorOf(pos.board[rookSq]) != color) return;
+    if (fileOf(rookSq) > fileOf(k)) { pos.castling |= (color==WHITE)?CR_WK:CR_BK; pos.castleRook[color][1]=int8_t(rookSq); }
+    else if (fileOf(rookSq) < fileOf(k)) { pos.castling |= (color==WHITE)?CR_WQ:CR_BQ; pos.castleRook[color][0]=int8_t(rookSq); }
 }
 
 bool Position::setFen(const std::string& fen) {
@@ -56,8 +97,8 @@ bool Position::setFen(const std::string& fen) {
     int half = 0, full = 1;
     if (!(ss >> boardPart)) return false;
     ss >> sidePart;
-    ss >> castlePart;
-    ss >> epPart;
+    if (!(ss >> castlePart)) castlePart = "-";
+    if (!(ss >> epPart)) epPart = "-";
     if (!(ss >> half)) half = 0;
     if (!(ss >> full)) full = 1;
 
@@ -69,12 +110,8 @@ bool Position::setFen(const std::string& fen) {
         int color = std::isupper(static_cast<unsigned char>(ch)) ? WHITE : BLACK;
         int type = NO_TYPE;
         switch (std::tolower(static_cast<unsigned char>(ch))) {
-        case 'p': type = PAWN; break;
-        case 'n': type = KNIGHT; break;
-        case 'b': type = BISHOP; break;
-        case 'r': type = ROOK; break;
-        case 'q': type = QUEEN; break;
-        case 'k': type = KING; break;
+        case 'p': type = PAWN; break; case 'n': type = KNIGHT; break; case 'b': type = BISHOP; break;
+        case 'r': type = ROOK; break; case 'q': type = QUEEN; break; case 'k': type = KING; break;
         default: return false;
         }
         int sq = makeSquare(f, r);
@@ -87,22 +124,37 @@ bool Position::setFen(const std::string& fen) {
     stm = (!sidePart.empty() && sidePart[0] == 'b') ? BLACK : WHITE;
     if (stm == BLACK) hash ^= zob::side;
 
-    for (char ch : castlePart) {
-        switch (ch) {
-        case 'K': castling |= CR_WK; break;
-        case 'Q': castling |= CR_WQ; break;
-        case 'k': castling |= CR_BK; break;
-        case 'q': castling |= CR_BQ; break;
-        default: break;
+    auto findOuterRook = [&](int color, bool kingSide) -> int {
+        const int rank = (color == WHITE) ? 0 : 7;
+        const int kFile = fileOf(kingSq[color]);
+        if (kingSide) {
+            for (int fi = 7; fi > kFile; --fi) { int sq = makeSquare(fi, rank); if (typeOf(board[sq]) == ROOK && colorOf(board[sq]) == color) return sq; }
+        } else {
+            for (int fi = 0; fi < kFile; ++fi) { int sq = makeSquare(fi, rank); if (typeOf(board[sq]) == ROOK && colorOf(board[sq]) == color) return sq; }
+        }
+        return -1;
+    };
+    if (castlePart != "-") {
+        for (char ch : castlePart) {
+            if (ch == 'K') assignCastleRight(*this, WHITE, findOuterRook(WHITE, true));
+            else if (ch == 'Q') assignCastleRight(*this, WHITE, findOuterRook(WHITE, false));
+            else if (ch == 'k') assignCastleRight(*this, BLACK, findOuterRook(BLACK, true));
+            else if (ch == 'q') assignCastleRight(*this, BLACK, findOuterRook(BLACK, false));
+            else if (ch >= 'A' && ch <= 'H') { chess960 = true; assignCastleRight(*this, WHITE, makeSquare(ch - 'A', 0)); }
+            else if (ch >= 'a' && ch <= 'h') { chess960 = true; assignCastleRight(*this, BLACK, makeSquare(ch - 'a', 7)); }
         }
     }
-    hash ^= zob::castling[castling];
+    if ((castling & (CR_WK|CR_WQ)) && (kingSq[WHITE] != makeSquare(4,0) ||
+            (castling & CR_WK && castleRook[WHITE][1] != makeSquare(7,0)) ||
+            (castling & CR_WQ && castleRook[WHITE][0] != makeSquare(0,0)))) chess960 = true;
+    if ((castling & (CR_BK|CR_BQ)) && (kingSq[BLACK] != makeSquare(4,7) ||
+            (castling & CR_BK && castleRook[BLACK][1] != makeSquare(7,7)) ||
+            (castling & CR_BQ && castleRook[BLACK][0] != makeSquare(0,7)))) chess960 = true;
 
+    hash ^= zob::castling[castling];
     if (epPart.size() >= 2 && epPart[0] != '-') {
         int epsq = parseSquare(epPart);
-        if (epsq < 0) return false;
-        ep = int8_t(epsq);
-        hash ^= zob::epFile[fileOf(ep)];
+        if (epsq >= 0) { ep = int8_t(epsq); hash ^= zob::epFile[fileOf(ep)]; }
     }
     halfmove = std::max(0, half);
     fullmove = std::max(1, full);
@@ -119,12 +171,8 @@ std::string Position::fen() const {
             if (empty) { out += char('0' + empty); empty = 0; }
             char ch = '?';
             switch (typeOf(p)) {
-            case PAWN: ch = 'p'; break;
-            case KNIGHT: ch = 'n'; break;
-            case BISHOP: ch = 'b'; break;
-            case ROOK: ch = 'r'; break;
-            case QUEEN: ch = 'q'; break;
-            case KING: ch = 'k'; break;
+            case PAWN: ch = 'p'; break; case KNIGHT: ch = 'n'; break; case BISHOP: ch = 'b'; break;
+            case ROOK: ch = 'r'; break; case QUEEN: ch = 'q'; break; case KING: ch = 'k'; break;
             default: break;
             }
             if (colorOf(p) == WHITE) ch = char(std::toupper(ch));
@@ -137,10 +185,17 @@ std::string Position::fen() const {
     out += (stm == WHITE ? 'w' : 'b');
     out += ' ';
     if (castling) {
-        if (castling & CR_WK) out += 'K';
-        if (castling & CR_WQ) out += 'Q';
-        if (castling & CR_BK) out += 'k';
-        if (castling & CR_BQ) out += 'q';
+        if (chess960) {
+            if ((castling & CR_WK) && castleRook[WHITE][1] >= 0) out += char('A' + fileOf(castleRook[WHITE][1]));
+            if ((castling & CR_WQ) && castleRook[WHITE][0] >= 0) out += char('A' + fileOf(castleRook[WHITE][0]));
+            if ((castling & CR_BK) && castleRook[BLACK][1] >= 0) out += char('a' + fileOf(castleRook[BLACK][1]));
+            if ((castling & CR_BQ) && castleRook[BLACK][0] >= 0) out += char('a' + fileOf(castleRook[BLACK][0]));
+        } else {
+            if (castling & CR_WK) out += 'K';
+            if (castling & CR_WQ) out += 'Q';
+            if (castling & CR_BK) out += 'k';
+            if (castling & CR_BQ) out += 'q';
+        }
     } else out += '-';
     out += ' ';
     out += ep >= 0 ? squareName(ep) : "-";
@@ -300,20 +355,35 @@ void Position::genMoves(MoveList& out) const {
                 if (!target) out.push_back(Move::make(sq, to));
                 else if (colorOf(target) == them) out.push_back(Move::make(sq, to, 0, MF_CAPTURE));
             }
-            if (us == WHITE && sq == makeSquare(4, 0)) {
-                if ((castling & CR_WK) && !board[makeSquare(5, 0)] && !board[makeSquare(6, 0)] &&
-                    !attacked(makeSquare(4, 0), them) && !attacked(makeSquare(5, 0), them) && !attacked(makeSquare(6, 0), them))
-                    out.push_back(Move::make(makeSquare(4, 0), makeSquare(6, 0), 0, MF_CASTLE));
-                if ((castling & CR_WQ) && !board[makeSquare(3, 0)] && !board[makeSquare(2, 0)] && !board[makeSquare(1, 0)] &&
-                    !attacked(makeSquare(4, 0), them) && !attacked(makeSquare(3, 0), them) && !attacked(makeSquare(2, 0), them))
-                    out.push_back(Move::make(makeSquare(4, 0), makeSquare(2, 0), 0, MF_CASTLE));
-            } else if (us == BLACK && sq == makeSquare(4, 7)) {
-                if ((castling & CR_BK) && !board[makeSquare(5, 7)] && !board[makeSquare(6, 7)] &&
-                    !attacked(makeSquare(4, 7), them) && !attacked(makeSquare(5, 7), them) && !attacked(makeSquare(6, 7), them))
-                    out.push_back(Move::make(makeSquare(4, 7), makeSquare(6, 7), 0, MF_CASTLE));
-                if ((castling & CR_BQ) && !board[makeSquare(3, 7)] && !board[makeSquare(2, 7)] && !board[makeSquare(1, 7)] &&
-                    !attacked(makeSquare(4, 7), them) && !attacked(makeSquare(3, 7), them) && !attacked(makeSquare(2, 7), them))
-                    out.push_back(Move::make(makeSquare(4, 7), makeSquare(2, 7), 0, MF_CASTLE));
+            if (sq == kingSq[us]) {
+                const int rank = (us == WHITE) ? 0 : 7;
+                auto tryCastle = [&](bool kingSide, uint8_t right, int sideIdx) {
+                    if (!(castling & right)) return;
+                    const int rSq = castleRook[us][sideIdx];
+                    if (rSq < 0 || board[rSq] != makePiece(us, ROOK)) return;
+                    const int kFrom = sq;
+                    const int kTo = makeSquare(kingSide ? 6 : 2, rank);
+                    const int rTo = makeSquare(kingSide ? 5 : 3, rank);
+                    // Squares between king and rook (exclusive) must be empty.
+                    const int kf = fileOf(kFrom), rf = fileOf(rSq);
+                    for (int f = std::min(kf, rf) + 1; f < std::max(kf, rf); ++f) {
+                        const int s = makeSquare(f, rank);
+                        if (s == kFrom || s == rSq) continue;
+                        if (board[s]) return;
+                    }
+                    // King/rook destination squares must be empty or occupied by the other piece.
+                    if (board[kTo] && kTo != kFrom && kTo != rSq) return;
+                    if (board[rTo] && rTo != kFrom && rTo != rSq) return;
+                    // King must not pass through or end on an attacked square.
+                    const int step = (kTo > kFrom) ? 1 : (kTo < kFrom ? -1 : 0);
+                    for (int f = kf; ; f += step) {
+                        if (attacked(makeSquare(f, rank), them)) return;
+                        if (f == fileOf(kTo)) break;
+                    }
+                    out.push_back(Move::make(kFrom, kTo, 0, MF_CASTLE));
+                };
+                tryCastle(true, (us == WHITE) ? CR_WK : CR_BK, 1);
+                tryCastle(false, (us == WHITE) ? CR_WQ : CR_BQ, 0);
             }
             break;
         }
@@ -379,39 +449,49 @@ void Position::makeMove(Move m) {
     if (m.flags() == MF_EP) {
         int capSq = to + (us == WHITE ? -16 : 16);
         removePiece(capSq);
-    } else if (captured) {
+    } else if (captured && !m.isCastle()) {
         hash ^= zob::pieces[colorOf(captured)][typeOf(captured)][to];
         board[to] = 0;
     }
 
-    movePiece(from, to);
-
-    if (m.isPromo()) {
-        int promo = m.promo();
-        hash ^= zob::pieces[us][PAWN][to];
-        board[to] = int8_t(makePiece(us, promo));
-        hash ^= zob::pieces[us][promo][to];
-    }
-
     if (m.isCastle()) {
-        int rFrom, rTo;
-        if (to == makeSquare(6, us == WHITE ? 0 : 7)) { rFrom = makeSquare(7, us == WHITE ? 0 : 7); rTo = makeSquare(5, us == WHITE ? 0 : 7); }
-        else { rFrom = makeSquare(0, us == WHITE ? 0 : 7); rTo = makeSquare(3, us == WHITE ? 0 : 7); }
-        movePiece(rFrom, rTo);
-    }
-
-    if (typeOf(p) == KING) {
+        const int rank = (us == WHITE) ? 0 : 7;
+        const bool kingSide = (fileOf(to) == 6);
+        const int sideIdx = kingSide ? 1 : 0;
+        const int rFrom = castleRook[us][sideIdx];
+        const int rTo = makeSquare(kingSide ? 5 : 3, rank);
+        // Remove king and rook from original squares (handles 960 overlaps).
+        hash ^= zob::pieces[us][KING][from];
+        board[from] = 0;
+        if (rFrom >= 0) { hash ^= zob::pieces[us][ROOK][rFrom]; board[rFrom] = 0; }
+        // Place king and rook on destination squares.
+        hash ^= zob::pieces[us][KING][to];
+        board[to] = int8_t(makePiece(us, KING));
+        if (rFrom >= 0) { hash ^= zob::pieces[us][ROOK][rTo]; board[rTo] = int8_t(makePiece(us, ROOK)); }
         kingSq[us] = int8_t(to);
         castling &= us == WHITE ? uint8_t(~(CR_WK | CR_WQ)) : uint8_t(~(CR_BK | CR_BQ));
+    } else {
+        movePiece(from, to);
+        if (m.isPromo()) {
+            int promo = m.promo();
+            hash ^= zob::pieces[us][PAWN][to];
+            board[to] = int8_t(makePiece(us, promo));
+            hash ^= zob::pieces[us][promo][to];
+        }
+        if (typeOf(p) == KING) {
+            kingSq[us] = int8_t(to);
+            castling &= us == WHITE ? uint8_t(~(CR_WK | CR_WQ)) : uint8_t(~(CR_BK | CR_BQ));
+        }
     }
-    // rook moves / captures on corners
-    auto clearOn = [&](int sq, uint8_t mask) {
-        if (from == sq || to == sq) castling &= uint8_t(~mask);
+
+    // Clear castling rights if a rook leaves/captured on its original castling square.
+    auto clearRookSquare = [&](int sq) {
+        for (int c = 0; c < 2; ++c) for (int s = 0; s < 2; ++s) {
+            if (castleRook[c][s] == sq) castling &= uint8_t(~((c==WHITE ? (s?CR_WK:CR_WQ) : (s?CR_BK:CR_BQ))));
+        }
     };
-    clearOn(makeSquare(0, 0), CR_WQ);
-    clearOn(makeSquare(7, 0), CR_WK);
-    clearOn(makeSquare(0, 7), CR_BQ);
-    clearOn(makeSquare(7, 7), CR_BK);
+    clearRookSquare(from);
+    clearRookSquare(to);
     updateCastleHash(oldCastling);
 
     halfmove = (typeOf(p) == PAWN || captured) ? 0 : halfmove + 1;
@@ -437,28 +517,42 @@ void Position::unmakeMove(Move m) {
     const int them = us ^ 1;
     if (us == BLACK) --fullmove;
 
-    if (typeOf(board[to]) == KING || m.isCastle()) kingSq[us] = int8_t(from);
-    if (m.isPromo()) {
-        hash ^= zob::pieces[us][m.promo()][to];
-        board[to] = int8_t(makePiece(us, PAWN));
-        hash ^= zob::pieces[us][PAWN][to];
-    }
-    movePiece(to, from);
-
     if (m.isCastle()) {
-        int rFrom, rTo;
-        if (to == makeSquare(6, us == WHITE ? 0 : 7)) { rFrom = makeSquare(7, us == WHITE ? 0 : 7); rTo = makeSquare(5, us == WHITE ? 0 : 7); }
-        else { rFrom = makeSquare(0, us == WHITE ? 0 : 7); rTo = makeSquare(3, us == WHITE ? 0 : 7); }
-        movePiece(rTo, rFrom);
+        const int rank = (us == WHITE) ? 0 : 7;
+        const bool kingSide = (fileOf(to) == 6);
+        const int sideIdx = kingSide ? 1 : 0;
+        const int rFrom = castleRook[us][sideIdx];
+        const int rTo = makeSquare(kingSide ? 5 : 3, rank);
+        // Clear current king/rook squares (960 overlaps).
+        hash ^= zob::pieces[us][KING][to];
+        board[to] = 0;
+        if (rTo >= 0) { hash ^= zob::pieces[us][ROOK][rTo]; board[rTo] = 0; }
+        // Restore.
+        hash ^= zob::pieces[us][KING][from];
+        board[from] = int8_t(makePiece(us, KING));
+        if (rFrom >= 0) { hash ^= zob::pieces[us][ROOK][rFrom]; board[rFrom] = int8_t(makePiece(us, ROOK)); }
+        kingSq[us] = int8_t(from);
+    } else {
+        if (typeOf(board[to]) == KING) kingSq[us] = int8_t(from);
+        if (m.isPromo()) {
+            hash ^= zob::pieces[us][m.promo()][to];
+            board[to] = int8_t(makePiece(us, PAWN));
+            hash ^= zob::pieces[us][PAWN][to];
+        }
+        movePiece(to, from);
+        const int8_t captured = undo.back().captured;
+        if (m.flags() == MF_EP) {
+            int capSq = to + (us == WHITE ? -16 : 16);
+            addPiece(capSq, makePiece(them, PAWN));
+        } else if (captured) {
+            addPiece(to, captured);
+        }
+        popUndo();
+        if (!history.empty()) history.pop_back();
+        return;
     }
 
-    const int8_t captured = undo.back().captured;
-    if (m.flags() == MF_EP) {
-        int capSq = to + (us == WHITE ? -16 : 16);
-        addPiece(capSq, makePiece(them, PAWN));
-    } else if (captured) {
-        addPiece(to, captured);
-    }
+    // Castle: no captured piece to restore (undo.captured is 0).
     popUndo();
     if (!history.empty()) history.pop_back();
 }
@@ -638,10 +732,21 @@ Move Position::parseUci(const std::string& uci) const {
     MoveList moves;
     moves.reserve(MAX_MOVES);
     genMoves(moves);
+    // Direct match.
     for (Move m : moves) {
         if (m.from() == from && m.to() == to && (promo == 0 || m.promo() == promo)) {
             if (promo == 0 && m.isPromo()) continue;
             return m;
+        }
+    }
+    // Chess960 / XBoard-style castling: king moves onto its own rook square.
+    if (typeOf(board[from]) == KING) {
+        for (Move m : moves) {
+            if (!m.isCastle() || m.from() != from) continue;
+            const int us = colorOf(board[from]);
+            const bool kingSide = (fileOf(m.to()) == 6);
+            const int rFrom = castleRook[us][kingSide ? 1 : 0];
+            if (to == rFrom) return m;
         }
     }
     return Move();
@@ -651,9 +756,16 @@ Move Position::parseSan(const std::string& input) const {
     std::string san;
     for (char ch : input) if (ch != '!' && ch != '?') san += ch;
     while (!san.empty() && (san.back() == '+' || san.back() == '#')) san.pop_back();
-    const std::string rank = stm == WHITE ? "1" : "8";
-    if (san == "0-0" || san == "O-O" || san == "oo") return parseUci("e" + rank + "g" + rank);
-    if (san == "0-0-0" || san == "O-O-O") return parseUci("e" + rank + "c" + rank);
+    if (san == "0-0" || san == "O-O" || san == "oo" || san == "0-0-0" || san == "O-O-O") {
+        const bool kingSide = !(san == "0-0-0" || san == "O-O-O");
+        MoveList moves;
+        moves.reserve(MAX_MOVES);
+        genMoves(moves);
+        for (Move m : moves) {
+            if (m.isCastle() && (kingSide == (fileOf(m.to()) == 6)) && isLegal(m)) return m;
+        }
+        return Move();
+    }
 
     MoveList moves;
     moves.reserve(MAX_MOVES);
