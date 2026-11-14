@@ -279,6 +279,7 @@ void TournamentRunner::scheduleMove(int side) {
     // The worker replays the command set by setPosition() on every go(), so it has
     // to be refreshed for each move - otherwise the engine keeps searching the
     // previous (or starting) position and answers with an illegal move.
+    w->setChess960(game_->position().isChess960());
     w->setPosition(QString::fromStdString(game_->position().fen()), QString());
     w->go(p);
     stallTimer_.start();

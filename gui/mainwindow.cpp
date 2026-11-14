@@ -1256,6 +1256,7 @@ void MainWindow::startEngine(EngineWorker* w) {
 
 void MainWindow::sendPosition(EngineWorker* worker) {
     if (!worker) return;
+    worker->setChess960(game_->position().isChess960());
     worker->setPosition(QString::fromStdString(game_->position().fen()), QString());
 }
 

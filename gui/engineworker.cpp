@@ -113,10 +113,19 @@ void EngineWorker::sendUciNewGame() { send("ucinewgame"); handshakeTimer_.stop()
 void EngineWorker::setPosition(const QString& startFen, const QString& moves) {
     static const QString startFenText = QStringLiteral("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
     QString cmd = "position ";
-    if (startFen.isEmpty() || startFen == startFenText) cmd += "startpos";
-    else cmd += "fen " + startFen;
+    // A Chess960 position must be sent as FEN (startpos assumes the standard setup).
+    const bool isStd = !startFen.isEmpty() && startFen == startFenText;
+    if (startFen.isEmpty() || (isStd && !chess960_)) cmd += "startpos";
+    else cmd += "fen " + (startFen.isEmpty() ? startFenText : startFen);
     if (!moves.isEmpty()) cmd += " moves " + moves;
     posCmd_ = cmd;
+}
+
+void EngineWorker::setChess960(bool on) {
+    if (chess960_ == on) return;
+    chess960_ = on;
+    if ((state_ == State::Ready || state_ == State::Searching) && supportsOption("UCI_Chess960"))
+        setOption("UCI_Chess960", on);
 }
 
 void EngineWorker::setMultiPv(int n) {
@@ -229,6 +238,8 @@ void EngineWorker::handleLine(const QString& line) {
         if (state_ == State::Starting || state_ == State::Handshake) {
             handshakeTimer_.stop();
             state_ = State::Ready;
+            if (chess960_ && supportsOption("UCI_Chess960"))
+                setOption("UCI_Chess960", true);
             emit ready();
         }
         return;

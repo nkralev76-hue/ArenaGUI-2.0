@@ -84,6 +84,7 @@ public:
     void setOption(const QString& name, const QVariant& value);
     void sendUciNewGame();
     void setPosition(const QString& startFen, const QString& moves);
+    void setChess960(bool on);
     void go(const GoParams& params);
     void stop();
     void setMultiPv(int n);
@@ -113,6 +114,7 @@ private:
     bool quitting_ = false;
     int mpv_ = 1;
     QString posCmd_;
+    bool chess960_ = false;
     QSet<QString> uciOptionNames_;
     QVector<UciOption> uciOptions_;
 };
