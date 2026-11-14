@@ -1117,7 +1117,10 @@ void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QStrin
     }
 
     if (tc.enabled) game_->startClock(WHITE);
-    setStatusText(tr("Game started: %1 vs %2").arg(tags.white, tags.black));
+    if (chess960Index >= 0)
+        setStatusText(tr("Chess960 #%1 started: %2 vs %3").arg(chess960Index).arg(tags.white, tags.black));
+    else
+        setStatusText(tr("Game started: %1 vs %2").arg(tags.white, tags.black));
     maybeStartEngine();
 }
 
