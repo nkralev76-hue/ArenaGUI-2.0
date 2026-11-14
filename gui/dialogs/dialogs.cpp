@@ -1,0 +1,753 @@
+#include "dialogs.h"
+#include "piecepainter.h"
+
+#include <QApplication>
+#include <QFile>
+#include <QIcon>
+#include <QListView>
+#include <QMessageBox>
+#include <QPainter>
+#include <QSysInfo>
+#include <QTimer>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QStandardPaths>
+#include <QTableWidget>
+#include <QTabWidget>
+#include <QVBoxLayout>
+
+namespace arena {
+
+// ---------------------------------------------------------------- engines
+EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* parent)
+    : QDialog(parent), registry_(registry) {
+    setWindowTitle(tr("Engine Manager"));
+    resize(820, 560);
+
+    auto* root = new QHBoxLayout(this);
+    auto* left = new QVBoxLayout();
+    list_ = new QListWidget(this);
+    list_->setMinimumWidth(240);
+    auto* addBtn = new QPushButton(tr("Add engine…"), this);
+    auto* delBtn = new QPushButton(tr("Remove"), this);
+    addBtn->setProperty("accent", true);
+    auto* buttonsRow = new QHBoxLayout();
+    buttonsRow->addWidget(addBtn);
+    buttonsRow->addWidget(delBtn);
+    left->addWidget(new QLabel(tr("Installed engines"), this));
+    left->addWidget(list_, 1);
+    left->addLayout(buttonsRow);
+    root->addLayout(left);
+
+    auto* form = new QFormLayout();
+    name_ = new QLineEdit(this);
+    path_ = new QLineEdit(this);
+    auto* browseBtn = new QPushButton(tr("Browse…"), this);
+    auto* pathRow = new QHBoxLayout();
+    pathRow->addWidget(path_, 1);
+    pathRow->addWidget(browseBtn);
+    args_ = new QLineEdit(this);
+    workDir_ = new QLineEdit(this);
+    hash_ = new QSpinBox(this);
+    hash_->setRange(1, 4096);
+    hash_->setSuffix(" MB");
+    threads_ = new QSpinBox(this);
+    threads_->setRange(1, 64);
+    skill_ = new QSpinBox(this);
+    skill_->setRange(0, 20);
+    ownBook_ = new QCheckBox(tr("Allow engine's own opening book"), this);
+    status_ = new QLabel(this);
+    log_ = new QPlainTextEdit(this);
+    log_->setReadOnly(true);
+    log_->setMaximumBlockCount(400);
+    log_->setFont(QFont("Consolas", 9));
+    log_->setMinimumHeight(120);
+
+    form->addRow(tr("Name"), name_);
+    form->addRow(tr("Executable"), pathRow);
+    form->addRow(tr("Arguments"), args_);
+    form->addRow(tr("Working directory"), workDir_);
+    form->addRow(tr("Hash"), hash_);
+    form->addRow(tr("Threads"), threads_);
+    form->addRow(tr("Skill level"), skill_);
+    form->addRow(QString(), ownBook_);
+
+    auto* right = new QVBoxLayout();
+    right->addLayout(form);
+    auto* saveBtn = new QPushButton(tr("Save changes"), this);
+    auto* testBtn = new QPushButton(tr("Test UCI handshake"), this);
+    auto* closeBtn = new QPushButton(tr("Close"), this);
+    auto* row = new QHBoxLayout();
+    row->addWidget(saveBtn);
+    row->addWidget(testBtn);
+    row->addStretch();
+    row->addWidget(closeBtn);
+    right->addLayout(row);
+    right->addWidget(status_);
+    right->addWidget(log_, 1);
+    root->addLayout(right, 1);
+
+    connect(addBtn, &QPushButton::clicked, this, &EngineManagerDialog::addNew);
+    connect(delBtn, &QPushButton::clicked, this, &EngineManagerDialog::removeCurrent);
+    connect(browseBtn, &QPushButton::clicked, this, &EngineManagerDialog::browse);
+    connect(saveBtn, &QPushButton::clicked, this, &EngineManagerDialog::saveCurrent);
+    connect(testBtn, &QPushButton::clicked, this, &EngineManagerDialog::testEngine);
+    connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
+    connect(list_, &QListWidget::currentRowChanged, this, [this](int row) { loadIntoForm(row); });
+    connect(registry_, &EngineRegistry::changed, this, &EngineManagerDialog::reload);
+
+    reload();
+    if (list_->count()) list_->setCurrentRow(0);
+}
+
+void EngineManagerDialog::reload() {
+    const QString keep = currentId_;
+    list_->clear();
+    for (const auto& e : registry_->engines()) {
+        auto* item = new QListWidgetItem(QString("%1\n%2").arg(e.name, e.path), list_);
+        item->setData(Qt::UserRole, e.id);
+        if (e.id == keep) list_->setCurrentItem(item);
+        update();
+    }
+}
+
+int EngineManagerDialog::currentRow() const { return list_->currentRow(); }
+
+void EngineManagerDialog::loadIntoForm(int row) {
+    if (row < 0 || row >= list_->count()) { currentId_.clear(); return; }
+    const QString id = list_->item(row)->data(Qt::UserRole).toString();
+    EngineProfile* p = registry_->find(id);
+    if (!p) return;
+    currentId_ = p->id;
+    name_->setText(p->name);
+    path_->setText(p->path);
+    args_->setText(p->args);
+    workDir_->setText(p->workingDir);
+    hash_->setValue(p->hashMb);
+    threads_->setValue(p->threads);
+    skill_->setValue(p->skill);
+    ownBook_->setChecked(p->ownBook);
+}
+
+void EngineManagerDialog::saveCurrent() {
+    EngineProfile* p = registry_->find(currentId_);
+    if (!p) { addNew(); return; }
+    p->name = name_->text().trimmed();
+    p->path = path_->text().trimmed();
+    p->args = args_->text();
+    p->workingDir = workDir_->text();
+    p->hashMb = hash_->value();
+    p->threads = threads_->value();
+    p->skill = skill_->value();
+    p->ownBook = ownBook_->isChecked();
+    registry_->update(*p);
+    status_->setText(tr("Saved."));
+}
+
+void EngineManagerDialog::addNew() {
+    EngineProfile p;
+    p.name = tr("New engine");
+    p.hashMb = 128;
+    p.threads = 1;
+    p.skill = 20;
+    currentId_ = registry_->add(p);
+    reload();
+    for (int i = 0; i < list_->count(); ++i) {
+        if (list_->item(i)->data(Qt::UserRole).toString() == currentId_) { list_->setCurrentRow(i); break; }
+    }
+    name_->setFocus();
+    name_->selectAll();
+}
+
+void EngineManagerDialog::removeCurrent() {
+    if (currentId_.isEmpty()) return;
+    registry_->remove(currentId_);
+    currentId_.clear();
+    reload();
+    if (list_->count()) list_->setCurrentRow(0);
+}
+
+void EngineManagerDialog::browse() {
+    const QString file = QFileDialog::getOpenFileName(this, tr("Select engine executable"), path_->text(),
+                                                      tr("Executables (*.exe *.bat *.cmd);;All files (*)"));
+    if (file.isEmpty()) return;
+    path_->setText(file);
+    if (name_->text().isEmpty() || name_->text() == tr("New engine"))
+        name_->setText(QFileInfo(file).baseName());
+}
+
+void EngineManagerDialog::testEngine() {
+    log_->clear();
+    const QString path = path_->text().trimmed();
+    if (path.isEmpty()) { status_->setText(tr("Choose an executable first.")); return; }
+    status_->setText(tr("Testing…"));
+    auto* proc = new QProcess(this);
+    proc->setProgram(path);
+    proc->setArguments(QProcess::splitCommand(args_->text()));
+    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc]() {
+        log_->appendPlainText(QString::fromUtf8(proc->readAllStandardOutput()));
+    });
+    connect(proc, &QProcess::readyReadStandardError, this, [this, proc]() {
+        log_->appendPlainText(QString::fromUtf8(proc->readAllStandardError()));
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+        status_->setText(tr("Failed to start the executable."));
+    });
+    connect(proc, &QProcess::finished, this, [this, proc]() {
+        status_->setText(tr("Process finished."));
+        proc->deleteLater();
+    });
+    proc->start();
+    if (proc->waitForStarted(5000)) {
+        proc->write("uci\n");
+        QTimer::singleShot(1500, this, [this, proc]() {
+            if (proc->state() != QProcess::NotRunning) {
+                proc->write("quit\n");
+                status_->setText(tr("UCI probe sent — see log."));
+            }
+        });
+    }
+}
+
+QString EngineManagerDialog::selectedId() const { return currentId_; }
+
+// ---------------------------------------------------------------- theme
+ThemeDialog::ThemeDialog(QWidget* parent) : QDialog(parent) {
+    setWindowTitle(tr("Appearance"));
+    resize(560, 520);
+    auto* root = new QVBoxLayout(this);
+
+    auto* tabs = new QTabWidget(this);
+    auto* boardPage = new QWidget(this);
+    auto* boardLay = new QVBoxLayout(boardPage);
+    boards_ = new QListWidget(boardPage);
+    boards_->setViewMode(QListView::IconMode);
+    boards_->setIconSize(QSize(112, 112));
+    boards_->setGridSize(QSize(128, 140));
+    boards_->setResizeMode(QListView::Adjust);
+    boards_->setMovement(QListView::Static);
+    boards_->setSpacing(6);
+    for (const auto& t : boardThemes()) {
+        QPixmap preview(112, 112);
+        preview.fill(Qt::transparent);
+        QPainter p(&preview);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        for (int r = 0; r < 8; ++r)
+            for (int f = 0; f < 8; ++f) {
+                p.fillRect(QRect(f * 14, r * 14, 14, 14), ((r + f) & 1) ? t.light : t.dark);
+            }
+        p.end();
+        auto* item = new QListWidgetItem(QIcon(preview), t.name, boards_);
+        item->setData(Qt::UserRole, t.id);
+        item->setTextAlignment(Qt::AlignHCenter);
+    }
+    boardLay->addWidget(boards_);
+    tabs->addTab(boardPage, tr("Board"));
+
+    auto* uiPage = new QWidget(this);
+    auto* uiForm = new QFormLayout(uiPage);
+    uiStyle_ = new QComboBox(uiPage);
+    {
+        QStringList names;
+        for (int i = 0; i < uiStyleCount(); ++i) names << tr(uiStyleName(i).toUtf8().constData());
+        uiStyle_->addItems(names);
+    }
+    pieceSet_ = new QComboBox(uiPage);
+    for (const auto& ps : pieceSets()) {
+        pieceSet_->addItem(ps.name, ps.id);
+    }
+    coords_ = new QCheckBox(tr("Show coordinates"), uiPage);
+    legal_ = new QCheckBox(tr("Show legal move dots"), uiPage);
+    animate_ = new QCheckBox(tr("Animate moves"), uiPage);
+    scale_ = new QSpinBox(uiPage);
+    scale_->setRange(60, 115);
+    scale_->setSuffix(" %");
+    coords_->setChecked(true);
+    legal_->setChecked(true);
+    animate_->setChecked(true);
+    scale_->setValue(100);
+    auto* piecesRow = new QWidget(uiPage);
+    auto* piecesLay = new QHBoxLayout(piecesRow);
+    piecesLay->setContentsMargins(0, 0, 0, 0);
+    piecesLay->addWidget(pieceSet_, 1);
+    auto* browsePieces = new QPushButton(tr("Folder…"), piecesRow);
+    browsePieces->setToolTip(tr("Load your own piece images (PNG/SVG) from a folder"));
+    piecesLay->addWidget(browsePieces);
+    pieceSetInfo_ = new QLabel(uiPage);
+    pieceSetInfo_->setWordWrap(true);
+    pieceSetInfo_->setEnabled(false);
+    piecePreview_ = new QLabel(uiPage);
+    piecePreview_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    piecePreview_->setMinimumHeight(96);
+    connect(browsePieces, &QPushButton::clicked, this, &ThemeDialog::browsePieceFolder);
+    connect(pieceSet_, &QComboBox::currentIndexChanged, this, [this](int) {
+        updatePiecePreview();
+        updatePieceSetInfo();
+    });
+    uiForm->addRow(tr("UI style"), uiStyle_);
+    uiForm->addRow(tr("Pieces"), piecesRow);
+    uiForm->addRow(QString(), piecePreview_);
+    uiForm->addRow(QString(), pieceSetInfo_);
+    uiForm->addRow(QString(), coords_);
+    uiForm->addRow(QString(), legal_);
+    uiForm->addRow(QString(), animate_);
+    uiForm->addRow(tr("Piece size"), scale_);
+    tabs->addTab(uiPage, tr("Interface"));
+    root->addWidget(tabs, 1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    root->addWidget(buttons);
+    if (boards_->count()) boards_->setCurrentRow(0);
+    updatePiecePreview();
+}
+
+QString ThemeDialog::boardThemeId() const {
+    auto* item = boards_->currentItem();
+    return item ? item->data(Qt::UserRole).toString() : QStringLiteral("marble");
+}
+
+QString ThemeDialog::pieceSetId() const {
+    return pieceSet_ ? pieceSet_->currentData().toString() : QStringLiteral("classic");
+}
+
+int ThemeDialog::uiStyle() const { return uiStyle_->currentIndex(); }
+bool ThemeDialog::showCoords() const { return coords_->isChecked(); }
+bool ThemeDialog::showLegal() const { return legal_->isChecked(); }
+bool ThemeDialog::animate() const { return animate_->isChecked(); }
+int ThemeDialog::pieceScale() const { return scale_->value(); }
+
+void ThemeDialog::setBoardThemeId(const QString& id) {
+    for (int i = 0; i < boards_->count(); ++i) {
+        if (boards_->item(i)->data(Qt::UserRole).toString() == id) { boards_->setCurrentRow(i); break; }
+    }
+}
+void ThemeDialog::setPieceSetId(const QString& id) {
+    if (!pieceSet_) return;
+    int idx = pieceSet_->findData(id);
+    if (idx >= 0) pieceSet_->setCurrentIndex(idx);
+    updatePiecePreview();
+}
+void ThemeDialog::updatePiecePreview() {
+    if (!piecePreview_) return;
+    const QString id = pieceSetId();
+    const qreal dpr = devicePixelRatioF();
+    const int cell = 44;
+    const int w = cell * 6;
+    const int h = cell * 2;
+    QPixmap pm(QSize(qRound(w * dpr), qRound(h * dpr)));
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    for (int c = 0; c < 2; ++c) {
+        for (int i = 0; i < 6; ++i) {
+            const QRectF r(i * cell + 2, c * cell + 2, cell - 4, cell - 4);
+            drawPiece(p, i + 1, c, r, 1.0, id);
+        }
+    }
+    p.end();
+    piecePreview_->setPixmap(pm);
+}
+
+QString ThemeDialog::customPieceSetDir() const { return customDir_; }
+
+void ThemeDialog::setCustomPieceSetDir(const QString& dir) {
+    customDir_ = dir;
+    updatePiecePreview();
+    updatePieceSetInfo();
+}
+
+void ThemeDialog::updatePieceSetInfo() {
+    if (!pieceSetInfo_) return;
+    if (pieceSetId() != QLatin1String("custom")) {
+        pieceSetInfo_->clear();
+        pieceSetInfo_->setVisible(false);
+        return;
+    }
+    pieceSetInfo_->setVisible(true);
+    if (customDir_.isEmpty()) {
+        pieceSetInfo_->setText(tr("Choose a folder with your piece images."));
+        return;
+    }
+    const int found = arena::customPieceSetCount(customDir_);
+    pieceSetInfo_->setText(tr("%1 of 12 pieces found: %2")
+                               .arg(found)
+                               .arg(QDir::toNativeSeparators(customDir_)));
+}
+
+void ThemeDialog::browsePieceFolder() {
+    const QString start = customDir_.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
+        : customDir_;
+    const QString dir = QFileDialog::getExistingDirectory(this, tr("Choose piece folder"), start);
+    if (dir.isEmpty()) return;
+    const int found = arena::customPieceSetCount(dir);
+    if (found == 0) {
+        QMessageBox::warning(this, tr("Piece folder"),
+            tr("No piece images were found in that folder.\n\n"
+               "Expected names such as wK.png / bK.png, white_king.png, "
+               "Chess_klt45.svg, or K.png for white and k.png for black."));
+        return;
+    }
+    customDir_ = dir;
+    arena::setCustomPieceSetDir(customDir_);
+    int idx = pieceSet_->findData(QStringLiteral("custom"));
+    if (idx >= 0) pieceSet_->setCurrentIndex(idx);
+    updatePiecePreview();
+    updatePieceSetInfo();
+    if (found < 12)
+        QMessageBox::information(this, tr("Piece folder"),
+            tr("Found %1 of 12 pieces. Pieces that were not found keep the classic look.").arg(found));
+}
+
+void ThemeDialog::setUiStyle(int idx) { if (uiStyle_) { const int m = std::max(0, uiStyle_->count() - 1); uiStyle_->setCurrentIndex(idx < 0 ? 0 : (idx > m ? m : idx)); } }
+void ThemeDialog::setShowCoords(bool on) { if (coords_) coords_->setChecked(on); }
+void ThemeDialog::setShowLegal(bool on) { if (legal_) legal_->setChecked(on); }
+void ThemeDialog::setAnimate(bool on) { if (animate_) animate_->setChecked(on); }
+void ThemeDialog::setPieceScale(int v) { if (scale_) scale_->setValue(v); }
+
+// ---------------------------------------------------------------- new game
+NewGameDialog::NewGameDialog(EngineRegistry* registry, QWidget* parent)
+    : QDialog(parent), registry_(registry) {
+    setWindowTitle(tr("New Game"));
+    resize(460, 380);
+    auto* root = new QVBoxLayout(this);
+    auto* form = new QFormLayout();
+
+    whiteKind_ = new QComboBox(this);
+    blackKind_ = new QComboBox(this);
+    whiteKind_->addItems({tr("Human"), tr("Engine")});
+    blackKind_->addItems({tr("Human"), tr("Engine")});
+    whiteEngine_ = new QComboBox(this);
+    blackEngine_ = new QComboBox(this);
+    for (const auto& e : registry_->engines()) {
+        whiteEngine_->addItem(e.name, e.id);
+        blackEngine_->addItem(e.name, e.id);
+    }
+    if (blackEngine_->count() > 0) blackEngine_->setCurrentIndex(0);
+
+    form->addRow(tr("White"), whiteKind_);
+    form->addRow(QString(), whiteEngine_);
+    form->addRow(tr("Black"), blackKind_);
+    form->addRow(QString(), blackEngine_);
+
+    useClock_ = new QCheckBox(tr("Use chess clock"), this);
+    useClock_->setChecked(true);
+    minutes_ = new QSpinBox(this);
+    minutes_->setRange(1, 180);
+    minutes_->setValue(5);
+    minutes_->setSuffix(tr(" min"));
+    increment_ = new QSpinBox(this);
+    increment_->setRange(0, 60);
+    increment_->setValue(3);
+    increment_->setSuffix(tr(" s"));
+    form->addRow(QString(), useClock_);
+    form->addRow(tr("Base time"), minutes_);
+    form->addRow(tr("Increment"), increment_);
+
+    fen_ = new QLineEdit(this);
+    fen_->setPlaceholderText(tr("Leave empty for the standard start position"));
+    form->addRow(tr("Start FEN"), fen_);
+    root->addLayout(form);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Start game"));
+    buttons->button(QDialogButtonBox::Ok)->setProperty("accent", true);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    root->addWidget(buttons);
+
+    blackKind_->setCurrentIndex(1);
+    connect(whiteKind_, &QComboBox::currentIndexChanged, this, &NewGameDialog::syncEnabled);
+    connect(blackKind_, &QComboBox::currentIndexChanged, this, &NewGameDialog::syncEnabled);
+    syncEnabled();
+}
+
+void NewGameDialog::syncEnabled() {
+    whiteEngine_->setEnabled(whiteKind_->currentIndex() == 1);
+    blackEngine_->setEnabled(blackKind_->currentIndex() == 1);
+    const bool anyEngine = whiteKind_->currentIndex() == 1 || blackKind_->currentIndex() == 1;
+    useClock_->setEnabled(anyEngine);
+    minutes_->setEnabled(anyEngine && useClock_->isChecked());
+    increment_->setEnabled(anyEngine && useClock_->isChecked());
+}
+
+QString NewGameDialog::whiteEngineId() const { return whiteEngine_->currentData().toString(); }
+QString NewGameDialog::blackEngineId() const { return blackEngine_->currentData().toString(); }
+bool NewGameDialog::whiteIsHuman() const { return whiteKind_->currentIndex() == 0; }
+bool NewGameDialog::blackIsHuman() const { return blackKind_->currentIndex() == 0; }
+
+TimeControl NewGameDialog::timeControl() const {
+    TimeControl tc;
+    tc.enabled = useClock_->isChecked() && useClock_->isEnabled();
+    tc.baseMs = qint64(minutes_->value()) * 60000;
+    tc.incMs = qint64(increment_->value()) * 1000;
+    return tc;
+}
+
+QString NewGameDialog::startFen() const { return fen_->text().trimmed(); }
+
+// ---------------------------------------------------------------- tournament
+TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
+                                   const QString& pgnBookPath, const QString& pgnBookInfo)
+    : QDialog(parent), registry_(registry) {
+    setWindowTitle(tr("Tournament"));
+    resize(640, 620);
+    auto* root = new QVBoxLayout(this);
+
+    auto* enginesBox = new QGroupBox(tr("Participants"), this);
+    auto* engLay = new QVBoxLayout(enginesBox);
+    engines_ = new QListWidget(enginesBox);
+    for (const auto& e : registry_->engines()) {
+        auto* item = new QListWidgetItem(e.name, engines_);
+        item->setData(Qt::UserRole, e.id);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(Qt::Unchecked);
+    }
+    engLay->addWidget(engines_);
+    auto* hint = new QLabel(tr("Tick at least two engines. The ArenaEngine is built in and strong; add weaker engines for a fair match."), enginesBox);
+    hint->setWordWrap(true);
+    hint->setStyleSheet("color:#8b99ab;font-size:11px;");
+    engLay->addWidget(hint);
+    root->addWidget(enginesBox, 1);
+
+    auto* settings = new QGroupBox(tr("Format & conditions"), this);
+    auto* form = new QFormLayout(settings);
+    format_ = new QComboBox(settings);
+    format_->addItems({tr("Round robin"), tr("Gauntlet (first engine vs all)")});
+    cycles_ = new QSpinBox(settings);
+    cycles_->setRange(1, 200);
+    cycles_->setValue(2);
+    swap_ = new QCheckBox(tr("Play both colours"), settings);
+    swap_->setChecked(true);
+    minutes_ = new QSpinBox(settings);
+    minutes_->setRange(1, 180);
+    minutes_->setValue(3);
+    minutes_->setSuffix(tr(" min"));
+    increment_ = new QSpinBox(settings);
+    increment_->setRange(0, 60);
+    increment_->setValue(2);
+    increment_->setSuffix(tr(" s"));
+    useClock_ = new QCheckBox(tr("Engine clock"), settings);
+    useClock_->setChecked(true);
+    resignCp_ = new QSpinBox(settings);
+    resignCp_->setRange(100, 5000);
+    resignCp_->setValue(600);
+    resignCp_->setSuffix(tr(" cp"));
+    resignMoves_ = new QSpinBox(settings);
+    resignMoves_->setRange(2, 40);
+    resignMoves_->setValue(5);
+    resignMoves_->setSuffix(tr(" moves"));
+    drawCp_ = new QSpinBox(settings);
+    drawCp_->setRange(0, 200);
+    drawCp_->setValue(10);
+    drawCp_->setSuffix(tr(" cp"));
+    drawMoves_ = new QSpinBox(settings);
+    drawMoves_->setRange(2, 100);
+    drawMoves_->setValue(8);
+    drawMoves_->setSuffix(tr(" moves"));
+    maxMoves_ = new QSpinBox(settings);
+    maxMoves_->setRange(40, 1000);
+    maxMoves_->setValue(250);
+    maxMoves_->setSuffix(tr(" plies"));
+    book_ = new QCheckBox(tr("Use opening book for variety"), settings);
+    book_->setChecked(true);
+    bookPlies_ = new QSpinBox(settings);
+    bookPlies_->setRange(0, 36);
+    bookPlies_->setValue(8);
+    bookPlies_->setSuffix(tr(" plies"));
+    bookPlies_->setToolTip(tr("How many half-moves to play from the book at the start of each game (36 = 18 full moves). Uses the loaded PGN book if available, otherwise the built-in book."));
+    connect(book_, &QCheckBox::toggled, bookPlies_, &QSpinBox::setEnabled);
+
+    bookFile_ = new QLineEdit(settings);
+    bookFile_->setReadOnly(true);
+    bookFile_->setPlaceholderText(tr("No PGN opening book loaded"));
+    bookFile_->setText(pgnBookPath);
+    auto* bookBrowse = new QPushButton(tr("…"), settings);
+    auto* bookClear = new QPushButton(tr("Clear"), settings);
+    auto* bookRow = new QHBoxLayout();
+    bookRow->addWidget(bookFile_, 1);
+    bookRow->addWidget(bookBrowse);
+    bookRow->addWidget(bookClear);
+    bookInfo_ = new QLabel(pgnBookInfo.isEmpty() ? tr("Uses the global PGN book from the Engine menu if set.") : pgnBookInfo, settings);
+    bookInfo_->setWordWrap(true);
+    bookInfo_->setStyleSheet("color:#8b99ab;font-size:11px;");
+
+    pgn_ = new QLineEdit(settings);
+    pgn_->setPlaceholderText(tr("Optional PGN file for all games"));
+    auto* pgnBtn = new QPushButton(tr("…"), settings);
+    auto* pgnRow = new QHBoxLayout();
+    pgnRow->addWidget(pgn_, 1);
+    pgnRow->addWidget(pgnBtn);
+
+    form->addRow(tr("Format"), format_);
+    form->addRow(tr("Cycles"), cycles_);
+    form->addRow(QString(), swap_);
+    form->addRow(QString(), useClock_);
+    form->addRow(tr("Base time"), minutes_);
+    form->addRow(tr("Increment"), increment_);
+    form->addRow(tr("Resign if |eval| ≥"), resignCp_);
+    form->addRow(tr("Resign for consecutive"), resignMoves_);
+    form->addRow(tr("Draw if |eval| ≤"), drawCp_);
+    form->addRow(tr("Draw for consecutive"), drawMoves_);
+    form->addRow(tr("Adjudicate draw after"), maxMoves_);
+    form->addRow(QString(), book_);
+    form->addRow(tr("Book depth"), bookPlies_);
+    form->addRow(tr("PGN opening book"), bookRow);
+    form->addRow(QString(), bookInfo_);
+    form->addRow(tr("PGN output"), pgnRow);
+    root->addWidget(settings);
+
+    connect(bookBrowse, &QPushButton::clicked, this, [this]() {
+        const QString start = bookFile_->text().isEmpty() ? QString() : QFileInfo(bookFile_->text()).absolutePath();
+        const QString path = QFileDialog::getOpenFileName(this, tr("Opening book from PGN"), start,
+                                                          tr("PGN files (*.pgn);;All files (*)"));
+        if (path.isEmpty()) return;
+        // Load to validate and show info (actual book used is the global one set by MainWindow).
+        PgnBook probe;
+        QString err;
+        if (!probe.loadFile(path, &err)) {
+            QMessageBox::warning(this, tr("PGN opening book"),
+                                 err.isEmpty() ? tr("No games could be read from this file.") : err);
+            return;
+        }
+        pgnBookCleared_ = false;
+        bookFile_->setText(path);
+        bookInfo_->setText(tr("%1 games, %2 positions (first %3 plies)")
+                               .arg(probe.gameCount()).arg(probe.entryCount()).arg(PgnBook::bookPlies));
+    });
+    connect(bookClear, &QPushButton::clicked, this, [this]() {
+        pgnBookCleared_ = true;
+        bookFile_->clear();
+        bookInfo_->setText(tr("No PGN opening book will be used (built-in book may still apply if enabled)." ));
+    });
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Start tournament"));
+    buttons->button(QDialogButtonBox::Ok)->setProperty("accent", true);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    root->addWidget(buttons);
+    connect(pgnBtn, &QPushButton::clicked, this, [this]() {
+        const QString f = QFileDialog::getSaveFileName(this, tr("Save tournament PGN"), pgn_->text(),
+                                                       tr("PGN files (*.pgn)"));
+        if (!f.isEmpty()) pgn_->setText(f);
+    });
+}
+
+TournamentConfig TournamentDialog::config() const {
+    TournamentConfig c;
+    for (int i = 0; i < engines_->count(); ++i) {
+        if (engines_->item(i)->checkState() == Qt::Checked)
+            c.engineIds << engines_->item(i)->data(Qt::UserRole).toString();
+    }
+    c.format = format_->currentIndex() == 0 ? TournamentFormat::RoundRobin : TournamentFormat::Gauntlet;
+    c.cycles = cycles_->value();
+    c.swapColors = swap_->isChecked();
+    c.tc.enabled = useClock_->isChecked();
+    c.tc.baseMs = qint64(minutes_->value()) * 60000;
+    c.tc.incMs = qint64(increment_->value()) * 1000;
+    c.resignCp = resignCp_->value();
+    c.resignMoves = resignMoves_->value();
+    c.drawCp = drawCp_->value();
+    c.drawMoves = drawMoves_->value();
+    c.maxMoves = maxMoves_->value();
+    c.pgnFile = pgn_->text();
+    c.useOpeningBook = book_->isChecked();
+    c.bookPlies = book_->isChecked() ? bookPlies_->value() : 0;
+    return c;
+}
+
+QString TournamentDialog::pgnBookPath() const { return bookFile_ ? bookFile_->text().trimmed() : QString(); }
+
+// ---------------------------------------------------------------- PGN
+PgnDialog::PgnDialog(Mode mode, QWidget* parent) : QDialog(parent), mode_(mode) {
+    setWindowTitle(mode == Mode::Load ? tr("Load PGN") : tr("Save PGN"));
+    resize(640, 520);
+    auto* root = new QVBoxLayout(this);
+    editor_ = new QPlainTextEdit(this);
+    editor_->setFont(QFont("Consolas", 10));
+    if (mode == Mode::Load) editor_->setPlaceholderText(tr("Paste PGN here, or use “Open file”…"));
+    root->addWidget(editor_, 1);
+    auto* row = new QHBoxLayout();
+    auto* fileBtn = new QPushButton(mode == Mode::Load ? tr("Open file…") : tr("Save to file…"), this);
+    auto* ok = new QPushButton(mode == Mode::Load ? tr("Load") : tr("Save"), this);
+    auto* cancel = new QPushButton(tr("Cancel"), this);
+    ok->setProperty("accent", true);
+    row->addWidget(fileBtn);
+    row->addStretch();
+    row->addWidget(cancel);
+    row->addWidget(ok);
+    root->addLayout(row);
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(ok, &QPushButton::clicked, this, [this]() {
+        if (mode_ == Mode::Save) {
+            const QString f = QFileDialog::getSaveFileName(this, tr("Save PGN"), filePath_, tr("PGN files (*.pgn)"));
+            if (f.isEmpty()) return;
+            filePath_ = f;
+        }
+        accept();
+    });
+    connect(fileBtn, &QPushButton::clicked, this, [this]() {
+        if (mode_ == Mode::Load) {
+            const QString f = QFileDialog::getOpenFileName(this, tr("Open PGN"), {}, tr("PGN files (*.pgn);;All files (*)"));
+            if (f.isEmpty()) return;
+            QFile file(f);
+            if (file.open(QIODevice::ReadOnly)) {
+                editor_->setPlainText(QString::fromUtf8(file.readAll()));
+                filePath_ = f;
+            }
+        }
+    });
+}
+
+QString PgnDialog::text() const { return editor_->toPlainText(); }
+
+// ---------------------------------------------------------------- about
+AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
+    setWindowTitle(tr("About ArenaGUI"));
+    resize(520, 420);
+    auto* root = new QVBoxLayout(this);
+    auto* logo = new QLabel(this);
+    logo->setPixmap(piecePixmap(KING, WHITE, 96));
+    logo->setAlignment(Qt::AlignCenter);
+    auto* title = new QLabel("<h1>ArenaGUI 2.0</h1>", this);
+    title->setAlignment(Qt::AlignCenter);
+    auto* text = new QLabel(tr(
+        "<p style='text-align:center;color:#a9b6c7'>A modern chess GUI in the spirit of the classic Arena.<br>"
+        "Play, analyse, and run engine tournaments — with a built-in UCI engine.</p>"
+        "<p style='text-align:center'><b>Built-in engine</b> ArenaEngine 2.0<br>"
+        "PVS search, transposition table, tapered evaluation, MultiPV analysis.</p>"
+        "<p style='text-align:center;color:#7d8a9c'>Qt %1 · C++20 · %2</p>").arg(QT_VERSION_STR, QSysInfo::prettyProductName()), this);
+    text->setWordWrap(true);
+    root->addStretch();
+    root->addWidget(logo);
+    root->addWidget(title);
+    root->addWidget(text);
+    root->addStretch();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    root->addWidget(buttons);
+}
+
+} // namespace arena

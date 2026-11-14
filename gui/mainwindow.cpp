@@ -1,0 +1,1998 @@
+#include "mainwindow.h"
+#include "dialogs/dialogs.h"
+#include "piecepainter.h"
+#include "openings.h"
+#include "theme.h"
+#include "../engine/eval.h"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QClipboard>
+#include <QDir>
+#include <QPainter>
+#include <QPointer>
+#include <QTextStream>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDockWidget>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHeaderView>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QScreen>
+#include <QSoundEffect>
+#include <QSpinBox>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QtMath>
+#include <functional>
+#include <memory>
+
+namespace arena {
+
+namespace {
+
+QIcon makeIcon(const QString& glyph, const QColor& color = QColor("#e6ecf5")) {
+    QPixmap pm(64, 64);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QFont f("Segoe UI Symbol");
+    f.setPixelSize(34);
+    f.setBold(true);
+    p.setFont(f);
+    p.setPen(color);
+    p.drawText(pm.rect(), Qt::AlignCenter, glyph);
+    return QIcon(pm);
+}
+
+QString writeTone(const QString& name, double freq, int ms, QObject* parent) {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    if (dir.isEmpty()) return {};
+    QDir().mkpath(dir);
+    const QString path = QDir(dir).filePath("arenagui-" + name + ".wav");
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return {};
+    const int rate = 22050;
+    const int samples = rate * ms / 1000;
+    QByteArray data;
+    data.reserve(samples * 2 + 44);
+    auto put32 = [&data](quint32 v) { data.append(char(v & 0xff)).append(char((v >> 8) & 0xff)).append(char((v >> 16) & 0xff)).append(char((v >> 24) & 0xff)); };
+    auto put16 = [&data](quint16 v) { data.append(char(v & 0xff)).append(char((v >> 8) & 0xff)); };
+    data.append("RIFF");
+    put32(quint32(samples * 2 + 36));
+    data.append("WAVEfmt ");
+    put32(16);
+    put16(1);
+    put16(1);
+    put32(rate);
+    put32(rate * 2);
+    put16(2);
+    put16(16);
+    data.append("data");
+    put32(quint32(samples * 2));
+    for (int i = 0; i < samples; ++i) {
+        const double t = double(i) / rate;
+        const double env = std::exp(-t * 22.0);
+        const double v = std::sin(2 * M_PI * freq * t) * env * 0.35;
+        put16(quint16(32767 * v) & 0xffff);
+    }
+    f.write(data);
+    f.close();
+    Q_UNUSED(parent);
+    return path;
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), settings_("ArenaGUI", "ArenaGUI") {
+    setWindowTitle("ArenaGUI 2.0 — Chess Arena");
+    zob::init();
+    eval::init();
+
+    registry_ = new EngineRegistry(this);
+    registry_->load();
+    ensureBundledEngine();
+
+    game_ = new Game(this);
+    game_->newGame();
+    game_->setMode(GameMode::HumanVsHuman);
+
+    buildUi();
+    buildActions();
+    buildMenus();
+    buildToolBar();
+    buildDocks();
+
+    const QString toneMove = writeTone("move", 520, 70, this);
+    const QString toneCapture = writeTone("capture", 300, 110, this);
+    if (!toneMove.isEmpty()) {
+        moveSound_ = new QSoundEffect(this);
+        moveSound_->setSource(QUrl::fromLocalFile(toneMove));
+        moveSound_->setVolume(0.35);
+    }
+    if (!toneCapture.isEmpty()) {
+        captureSound_ = new QSoundEffect(this);
+        captureSound_->setSource(QUrl::fromLocalFile(toneCapture));
+        captureSound_->setVolume(0.4);
+    }
+
+    connect(game_, &Game::moved, this, &MainWindow::onGameMoved);
+    connect(game_, &Game::positionChanged, this, &MainWindow::onPositionChanged);
+    connect(game_, &Game::clockChanged, this, &MainWindow::updateClocks);
+    connect(game_, &Game::flagFell, this, [this](int color) {
+        if (!gameInProgress_ || game_->finished()) return;
+        if (color == WHITE) game_->forceResult(GameResult::BlackWin, tr("White ran out of time"));
+        else game_->forceResult(GameResult::WhiteWin, tr("Black ran out of time"));
+    });
+    connect(game_, &Game::gameEnded, this, [this](GameResult r, const QString& reason) {
+        gameInProgress_ = false;
+        board_->setInteractive(false);
+        if (whiteEngine_) whiteEngine_->stop();
+        if (blackEngine_) blackEngine_->stop();
+        const QString text = r == GameResult::WhiteWin ? tr("1-0 · %1").arg(reason)
+                             : r == GameResult::BlackWin ? tr("0-1 · %1").arg(reason)
+                                                         : tr("½-½ · %1").arg(reason);
+        flashResult(text, r != GameResult::Draw || true);
+        moveList_->refresh();
+    });
+
+    connect(registry_, &EngineRegistry::changed, this, &MainWindow::refreshEngineCombos);
+    refreshEngineCombos();
+    loadSettings();
+    boardFromGame();
+    updateTurnIndicator();
+    setStatusText(tr("Ready — press New Game (Ctrl+N) to start."));
+}
+
+MainWindow::~MainWindow() {
+    stopAll();
+}
+
+void MainWindow::ensureBundledEngine() {
+    registry_->ensureDefaults();
+    refreshEngineCombos();
+}
+
+// ------------------------------------------------------------------ UI build
+void MainWindow::buildUi() {
+    auto* central = new QWidget(this);
+    auto* root = new QVBoxLayout(central);
+    root->setContentsMargins(10, 6, 10, 8);
+    root->setSpacing(6);
+
+    auto* topRow = new QHBoxLayout();
+    blackClock_ = new ClockWidget(central);
+    blackClock_->setPlayerName(tr("Black"));
+    topRow->addWidget(blackClock_);
+    topRow->addStretch();
+    evalLabel_ = new QLabel(tr("0.00"), central);
+    evalLabel_->setStyleSheet("font-family:Consolas,monospace;font-weight:700;color:#9aa7b8;");
+    topRow->addWidget(evalLabel_);
+    root->addLayout(topRow);
+
+    auto* boardRow = new QHBoxLayout();
+    boardRow->setSpacing(8);
+    evalBar_ = new EvalBar(central);
+    boardRow->addWidget(evalBar_);
+    board_ = new BoardView(central);
+    boardRow->addWidget(board_, 1, Qt::AlignCenter);
+    root->addLayout(boardRow, 1);
+
+    auto* bottomRow = new QHBoxLayout();
+    whiteClock_ = new ClockWidget(central);
+    whiteClock_->setPlayerName(tr("White"));
+    bottomRow->addWidget(whiteClock_);
+    openingLabel_ = new QLabel(central);
+    openingLabel_->setStyleSheet("color:#8d9aab;font-style:italic;font-weight:600;");
+    openingLabel_->setVisible(false);
+    bottomRow->addSpacing(14);
+    bottomRow->addWidget(openingLabel_);
+    bottomRow->addStretch();
+    turnLabel_ = new QLabel(tr("White to move"), central);
+    turnLabel_->setStyleSheet("color:#a9b6c7;font-weight:600;");
+    bottomRow->addWidget(turnLabel_);
+    root->addLayout(bottomRow);
+
+    setCentralWidget(central);
+
+    statusLabel_ = new QLabel(this);
+    statusBar()->addWidget(statusLabel_, 1);
+
+    connect(board_, &BoardView::moveRequested, this, &MainWindow::onBoardMove);
+    connect(board_, &BoardView::selectionChanged, this, [this](int) {});
+}
+
+void MainWindow::buildActions() {
+    auto make = [this](const QString& text, const QString& glyph, const QKeySequence& key, auto slot) {
+        auto* a = new QAction(makeIcon(glyph), text, this);
+        if (!key.isEmpty()) a->setShortcut(key);
+        connect(a, &QAction::triggered, this, slot);
+        return a;
+    };
+
+    auto* newAct = make(tr("&New game…"), "♟", QKeySequence::New, [this]() { newGameDialog(); });
+    auto* undoAct = make(tr("&Undo"), "↶", QKeySequence::Undo, [this]() {
+        if (!gameInProgress_) return;
+        if (whiteEngine_) whiteEngine_->stop();
+        if (blackEngine_) blackEngine_->stop();
+        pendingEngineSide_ = -1;
+        const bool engineToMove = !whiteHuman_ || !blackHuman_;
+        game_->undo();
+        if (engineToMove && gameInProgress_ && !humanFlagForSide(game_->position().stm)) game_->undo();
+        moveList_->refresh();
+        updateTurnIndicator();
+        maybeStartEngine();
+    });
+    gameActions_ << newAct << undoAct;
+
+    auto* flipAct = new QAction(makeIcon("⇅"), tr("&Flip board"), this);
+    flipAct->setShortcut(QKeySequence("Ctrl+F"));
+    connect(flipAct, &QAction::triggered, this, [this]() {
+        board_->setFlipped(!board_->flipped());
+        evalBar_->setFlipped(board_->flipped());
+    });
+
+    auto* firstAct = new QAction(makeIcon("⏮"), tr("&First move"), this);
+    firstAct->setShortcut(QKeySequence("Home"));
+    connect(firstAct, &QAction::triggered, this, &MainWindow::goToFirstPly);
+    auto* prevAct = new QAction(makeIcon("⏪"), tr("&Previous move"), this);
+    prevAct->setShortcut(QKeySequence("Left"));
+    connect(prevAct, &QAction::triggered, this, &MainWindow::goToPrevPly);
+    auto* nextAct = new QAction(makeIcon("⏩"), tr("&Next move"), this);
+    nextAct->setShortcut(QKeySequence("Right"));
+    connect(nextAct, &QAction::triggered, this, &MainWindow::goToNextPly);
+    auto* lastAct = new QAction(makeIcon("⏭"), tr("&Last move"), this);
+    lastAct->setShortcut(QKeySequence("End"));
+    connect(lastAct, &QAction::triggered, this, &MainWindow::goToLastPly);
+
+    auto* resignAct = new QAction(makeIcon("⚑", QColor("#ef8078")), tr("&Resign"), this);
+    connect(resignAct, &QAction::triggered, this, [this]() { resignSide(game_->position().stm); });
+    auto* drawAct = new QAction(makeIcon("½"), tr("Offer &draw"), this);
+    connect(drawAct, &QAction::triggered, this, &MainWindow::offerDraw);
+
+    auto* copyFenAct = new QAction(tr("Copy &FEN"), this);
+    copyFenAct->setShortcut(QKeySequence("Ctrl+Shift+C"));
+    connect(copyFenAct, &QAction::triggered, this, &MainWindow::copyFen);
+    auto* pasteFenAct = new QAction(tr("&Paste FEN / position…"), this);
+    pasteFenAct->setShortcut(QKeySequence("Ctrl+Shift+V"));
+    connect(pasteFenAct, &QAction::triggered, this, &MainWindow::pasteFen);
+    auto* copyPgnAct = new QAction(tr("Copy P&GN"), this);
+    connect(copyPgnAct, &QAction::triggered, this, [this]() {
+        QApplication::clipboard()->setText(game_->pgn());
+        setStatusText(tr("PGN copied to clipboard."));
+    });
+    auto* loadPgnAct = new QAction(tr("&Load PGN…"), this);
+    loadPgnAct->setShortcut(QKeySequence("Ctrl+Shift+O"));
+    connect(loadPgnAct, &QAction::triggered, this, &MainWindow::loadPgnDialog);
+    auto* savePgnAct = new QAction(tr("&Save PGN…"), this);
+    savePgnAct->setShortcut(QKeySequence("Ctrl+S"));
+    connect(savePgnAct, &QAction::triggered, this, &MainWindow::savePgnDialog);
+    auto* quitAct = new QAction(tr("E&xit"), this);
+    quitAct->setShortcut(QKeySequence::Quit);
+    connect(quitAct, &QAction::triggered, this, &QWidget::close);
+
+    auto* engineMgrAct = new QAction(makeIcon("⚙"), tr("&Engine manager…"), this);
+    connect(engineMgrAct, &QAction::triggered, this, [this]() {
+        EngineManagerDialog dlg(registry_, this);
+        dlg.exec();
+    });
+    auto* analyseAct = new QAction(makeIcon("🔎", QColor("#8fc7ff")), tr("&Analysis mode"), this);
+    analyseAct->setCheckable(true);
+    analyseAct->setShortcut(QKeySequence("F4"));
+    connect(analyseAct, &QAction::toggled, this, &MainWindow::toggleAnalysis);
+    analyseAction_ = analyseAct;
+    auto* hintAct = new QAction(makeIcon("⚡", QColor("#f2c46a")), tr("&Hint"), this);
+    hintAct->setShortcut(QKeySequence("H"));
+    connect(hintAct, &QAction::triggered, this, &MainWindow::showHint);
+    auto* playEngineAct = new QAction(makeIcon("▶", QColor("#8fc7ff")), tr("&Play engine move"), this);
+    playEngineAct->setShortcut(QKeySequence("Ctrl+Shift+M"));
+    playEngineAct->setToolTip(tr("Play the best move suggested by analysis for the side to move"));
+    connect(playEngineAct, &QAction::triggered, this, &MainWindow::playEngineMove);
+
+    auto* tourAct = new QAction(makeIcon("🏆"), tr("&Tournament…"), this);
+    tourAct->setShortcut(QKeySequence("Ctrl+T"));
+    connect(tourAct, &QAction::triggered, this, &MainWindow::startTournament);
+    auto* stopTourAct = new QAction(makeIcon("■", QColor("#ff9b9b")), tr("&Stop tournament"), this);
+    connect(stopTourAct, &QAction::triggered, this, &MainWindow::stopTournament);
+
+    auto* themeAct = new QAction(makeIcon("🎨"), tr("&Appearance…"), this);
+    connect(themeAct, &QAction::triggered, this, [this]() {
+        ThemeDialog dlg(this);
+        dlg.setBoardThemeId(boardThemeId_);
+        dlg.setPieceSetId(pieceSetId_);
+        dlg.setCustomPieceSetDir(customPieceDir_);
+        dlg.setUiStyle(uiMode_);
+        dlg.setShowCoords(showCoords_);
+        dlg.setShowLegal(showLegal_);
+        dlg.setAnimate(animEnabled_);
+        dlg.setPieceScale(pieceScale_);
+        if (dlg.exec() != QDialog::Accepted) {
+            setCustomPieceSetDir(customPieceDir_); // drop any folder previewed in the dialog
+            board_->update();
+            return;
+        }
+        boardThemeId_ = dlg.boardThemeId();
+        board_->setThemeId(boardThemeId_);
+        pieceSetId_ = dlg.pieceSetId();
+        customPieceDir_ = dlg.customPieceSetDir();
+        setCustomPieceSetDir(customPieceDir_);
+        board_->setPieceSetId(pieceSetId_);
+        setUiMode(dlg.uiStyle());
+        coordsAction_->setChecked(dlg.showCoords());
+        legalAction_->setChecked(dlg.showLegal());
+        animAction_->setChecked(dlg.animate());
+        pieceScale_ = dlg.pieceScale();
+        board_->setPieceSetScale(pieceScale_ / 100.0);
+        saveSettings();
+    });
+    auto* aboutAct = new QAction(tr("&About ArenaGUI"), this);
+    connect(aboutAct, &QAction::triggered, this, [this]() { AboutDialog(this).exec(); });
+
+    auto* coordsAct = new QAction(tr("Show &coordinates"), this);
+    coordsAct->setCheckable(true);
+    coordsAct->setChecked(true);
+    connect(coordsAct, &QAction::toggled, this, [this](bool on) {
+        showCoords_ = on;
+        board_->setShowCoordinates(on);
+        saveSettings();
+    });
+    coordsAction_ = coordsAct;
+    auto* legalAct = new QAction(tr("Show &legal moves"), this);
+    legalAct->setCheckable(true);
+    legalAct->setChecked(true);
+    connect(legalAct, &QAction::toggled, this, [this](bool on) {
+        showLegal_ = on;
+        board_->setShowLegalMoves(on);
+        saveSettings();
+    });
+    legalAction_ = legalAct;
+    auto* animAct = new QAction(tr("&Animate moves"), this);
+    animAct->setCheckable(true);
+    animAct->setChecked(true);
+    connect(animAct, &QAction::toggled, this, [this](bool on) { animEnabled_ = on; saveSettings(); });
+    animAction_ = animAct;
+    auto* soundAct = new QAction(tr("&Sound"), this);
+    soundAct->setCheckable(true);
+    soundAct->setChecked(true);
+    soundAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
+    soundAct->setShortcutContext(Qt::ApplicationShortcut);
+    soundAct->setToolTip(tr("Sound on/off (Ctrl+M)"));
+    connect(soundAct, &QAction::toggled, this, [this](bool on) {
+        soundEnabled_ = on;
+        if (!on) {
+            if (moveSound_) moveSound_->stop();
+            if (captureSound_) captureSound_->stop();
+        }
+        saveSettings();
+    });
+    soundAction_ = soundAct;
+
+    // Experimental panels inside the ENGINES dock (can be hidden again).
+    auto* evalGraphAct = new QAction(tr("Eval &graph"), this);
+    evalGraphAct->setCheckable(true);
+    evalGraphAct->setChecked(true);
+    connect(evalGraphAct, &QAction::toggled, this, [this](bool on) {
+        setPanelVisible(evalGraph_, on);
+        saveSettings();
+    });
+    evalGraphAct_ = evalGraphAct;
+
+    auto* capturedAct = new QAction(tr("&Captured pieces"), this);
+    capturedAct->setCheckable(true);
+    capturedAct->setChecked(true);
+    connect(capturedAct, &QAction::toggled, this, [this](bool on) {
+        setPanelVisible(captured_, on);
+        saveSettings();
+    });
+    capturedAct_ = capturedAct;
+
+    auto* statsAct = new QAction(tr("Engine &info panel"), this);
+    statsAct->setCheckable(true);
+    statsAct->setChecked(true);
+    connect(statsAct, &QAction::toggled, this, [this](bool on) {
+        setPanelVisible(engineStats_, on);
+        saveSettings();
+    });
+    statsAct_ = statsAct;
+
+    // keep action pointers in the class
+    setProperty("newAct", QVariant::fromValue(newAct));
+    gameActions_ << resignAct << drawAct << loadPgnAct << savePgnAct << copyFenAct << copyPgnAct
+                 << firstAct << prevAct << nextAct << lastAct;
+    engineActions_ << engineMgrAct << analyseAct << hintAct << playEngineAct;
+    setProperty("tourAct", QVariant::fromValue(tourAct));
+    setProperty("stopTourAct", QVariant::fromValue(stopTourAct));
+    setProperty("themeAct", QVariant::fromValue(themeAct));
+    setProperty("aboutAct", QVariant::fromValue(aboutAct));
+    setProperty("playEngineAct", QVariant::fromValue(playEngineAct));
+    setProperty("flipAct", QVariant::fromValue(flipAct));
+    setProperty("quitAct", QVariant::fromValue(quitAct));
+    setProperty("copyPgnAct", QVariant::fromValue(copyPgnAct));
+    setProperty("pasteFenAct", QVariant::fromValue(pasteFenAct));
+    setProperty("coordsAct", QVariant::fromValue(coordsAct));
+    setProperty("legalAct", QVariant::fromValue(legalAct));
+    setProperty("animAct", QVariant::fromValue(animAct));
+    setProperty("soundAct", QVariant::fromValue(soundAct));
+    setProperty("evalGraphAct", QVariant::fromValue(evalGraphAct));
+    setProperty("capturedAct", QVariant::fromValue(capturedAct));
+    setProperty("statsAct", QVariant::fromValue(statsAct));
+}
+
+void MainWindow::buildMenus() {
+    auto* gameMenu = menuBar()->addMenu(tr("&Game"));
+    gameMenu->addAction(property("newAct").value<QAction*>());
+    gameMenu->addAction(gameActions_.value(1));
+    gameMenu->addSeparator();
+    gameMenu->addAction(property("flipAct").value<QAction*>());
+    gameMenu->addAction(property("pasteFenAct").value<QAction*>());
+    gameMenu->addAction(gameActions_.value(2));
+    gameMenu->addAction(gameActions_.value(3));
+    gameMenu->addSeparator();
+    gameMenu->addAction(gameActions_.value(4));
+    gameMenu->addAction(property("copyPgnAct").value<QAction*>());
+    gameMenu->addAction(gameActions_.value(6));
+    gameMenu->addAction(gameActions_.value(5));
+    gameMenu->addSeparator();
+    gameMenu->addAction(property("quitAct").value<QAction*>());
+
+    auto* engineMenu = menuBar()->addMenu(tr("&Engine"));
+    engineMenu->addAction(property("tourAct").value<QAction*>());
+    engineMenu->addAction(property("stopTourAct").value<QAction*>());
+    engineMenu->addSeparator();
+    engineMenu->addAction(engineActions_.value(0));
+    engineMenu->addAction(engineActions_.value(1));
+    engineMenu->addAction(engineActions_.value(2));
+    engineMenu->addAction(engineActions_.value(3));
+    engineMenu->addSeparator();
+    auto* bookAct = engineMenu->addAction(tr("Opening book from PGN…"));
+    connect(bookAct, &QAction::triggered, this, &MainWindow::choosePgnBook);
+    clearBookAct_ = engineMenu->addAction(tr("Clear opening book"));
+    clearBookAct_->setEnabled(false);
+    connect(clearBookAct_, &QAction::triggered, this, &MainWindow::clearPgnBook);
+
+    auto* viewMenu = menuBar()->addMenu(tr("&View"));
+    viewMenu_ = viewMenu;
+    viewMenu->addAction(property("coordsAct").value<QAction*>());
+    viewMenu->addAction(property("legalAct").value<QAction*>());
+    viewMenu->addAction(property("animAct").value<QAction*>());
+    viewMenu->addAction(property("soundAct").value<QAction*>());
+    viewMenu->addSeparator();
+    viewMenu->addAction(property("evalGraphAct").value<QAction*>());
+    viewMenu->addAction(property("capturedAct").value<QAction*>());
+    viewMenu->addAction(property("statsAct").value<QAction*>());
+    viewMenu->addSeparator();
+    viewMenu->addAction(property("themeAct").value<QAction*>());
+
+    auto* helpMenu = menuBar()->addMenu(tr("&Help"));
+    helpMenu->addAction(property("aboutAct").value<QAction*>());
+}
+
+void MainWindow::buildToolBar() {
+    auto* tb = addToolBar(tr("Main"));
+    tb->setMovable(false);
+    tb->setIconSize(QSize(40, 40));
+    tb->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    tb->addAction(property("newAct").value<QAction*>());
+    tb->addAction(gameActions_.value(1));
+    tb->addAction(property("flipAct").value<QAction*>());
+    tb->addSeparator();
+    tb->addAction(gameActions_.value(8)); // first
+    tb->addAction(gameActions_.value(9)); // prev
+    tb->addAction(gameActions_.value(10)); // next
+    tb->addAction(gameActions_.value(11)); // last
+    tb->addSeparator();
+    tb->addAction(engineActions_.value(1));
+    tb->addAction(engineActions_.value(2));
+    tb->addSeparator();
+    tb->addAction(property("tourAct").value<QAction*>());
+    tb->addAction(property("stopTourAct").value<QAction*>());
+    tb->addSeparator();
+    tb->addAction(gameActions_.value(2));
+    tb->addAction(gameActions_.value(3));
+    tb->addWidget(new QLabel("  "));
+    auto* soundBtn = new QToolButton(tb);
+    soundBtn->setCheckable(true);
+    soundBtn->setAutoRaise(true);
+    soundBtn->setFocusPolicy(Qt::NoFocus);
+    soundBtn->setMinimumWidth(34);
+    auto syncSoundBtn = [soundBtn](bool on) {
+        if (soundBtn->isChecked() != on) soundBtn->setChecked(on);
+        soundBtn->setText(on ? QString::fromUtf8("🔊") : QString::fromUtf8("🔇"));
+        soundBtn->setToolTip(on ? tr("Sound is on (Ctrl+M)") : tr("Sound is off (Ctrl+M)"));
+    };
+    syncSoundBtn(soundEnabled_);
+    soundBtn->setChecked(soundEnabled_);
+    connect(soundBtn, &QToolButton::toggled, this, [this](bool on) {
+        if (soundAction_) soundAction_->setChecked(on);
+    });
+    if (soundAction_)
+        connect(soundAction_, &QAction::toggled, this, [syncSoundBtn](bool on) { syncSoundBtn(on); });
+    tb->addWidget(soundBtn);
+    tb->addAction(property("themeAct").value<QAction*>());
+    tb->addAction(engineActions_.value(0));
+}
+
+void MainWindow::buildDocks() {
+    // Engine dock
+    auto* engineDock = new QDockWidget(tr("ENGINES"), this);
+    engineDock->setObjectName("engineDock");
+    engineDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    auto* enginePanel = new QWidget(engineDock);
+    auto* form = new QFormLayout(enginePanel);
+    form->setContentsMargins(10, 10, 10, 10);
+    whiteEngineCombo_ = new QComboBox(enginePanel);
+    blackEngineCombo_ = new QComboBox(enginePanel);
+    form->addRow(tr("White engine"), whiteEngineCombo_);
+    form->addRow(tr("Black engine"), blackEngineCombo_);
+
+    minutesBox_ = new QSpinBox(enginePanel);
+    minutesBox_->setRange(1, 180);
+    minutesBox_->setValue(5);
+    minutesBox_->setSuffix(tr(" min"));
+    incrementBox_ = new QSpinBox(enginePanel);
+    incrementBox_->setRange(0, 60);
+    incrementBox_->setValue(3);
+    incrementBox_->setSuffix(tr(" s"));
+    form->addRow(tr("Base time"), minutesBox_);
+    form->addRow(tr("Increment"), incrementBox_);
+
+    auto* multi = new QSpinBox(enginePanel);
+    multi->setRange(1, 6);
+    multi->setValue(multiPv_);
+    connect(multi, &QSpinBox::valueChanged, this, [this](int v) { multiPv_ = v; });
+    form->addRow(tr("Analysis lines"), multi);
+
+    auto* startBtn = new QPushButton(tr("Start game (engines)"), enginePanel);
+    startBtn->setProperty("accent", true);
+    connect(startBtn, &QPushButton::clicked, this, [this]() {
+        TimeControl tc;
+        tc.enabled = true;
+        tc.baseMs = qint64(minutesBox_->value()) * 60000;
+        tc.incMs = qint64(incrementBox_->value()) * 1000;
+        const QString w = whiteEngineCombo_->currentData().toString();
+        const QString b = blackEngineCombo_->currentData().toString();
+        if (w.isEmpty() || b.isEmpty()) { setStatusText(tr("Add engines in the engine manager first.")); return; }
+        startGame(w, false, b, false, tc, QString());
+    });
+    auto* stopBtn = new QPushButton(tr("Stop engines"), enginePanel);
+    connect(stopBtn, &QPushButton::clicked, this, [this]() { stopEngineMatch(); });
+    form->addRow(startBtn);
+    form->addRow(stopBtn);
+
+    evalGraph_ = new EvalGraphWidget(enginePanel);
+    evalGraph_->setToolTip(tr("Evaluation graph (experimental)"));
+    form->addRow(tr("Eval graph"), evalGraph_);
+    captured_ = new CapturedPiecesWidget(enginePanel);
+    captured_->setToolTip(tr("Captured pieces (experimental)"));
+    form->addRow(tr("Captured"), captured_);
+    engineStats_ = new EngineStatsWidget(enginePanel);
+    engineStats_->setToolTip(tr("Live position and search numbers (experimental)"));
+    form->addRow(tr("Info"), engineStats_);
+    evalHistory_ = {0};
+    evalGraph_->setHistory(evalHistory_, 0);
+
+    engineDock->setWidget(enginePanel);
+    addDockWidget(Qt::LeftDockWidgetArea, engineDock);
+
+    // Right docks
+    auto* moveDock = new QDockWidget(tr("MOVES"), this);
+    moveDock->setObjectName("moveDock");
+    moveList_ = new MoveListWidget(moveDock);
+    moveList_->setGame(game_);
+    moveDock->setWidget(moveList_);
+    addDockWidget(Qt::RightDockWidgetArea, moveDock);
+    connect(moveList_, &MoveListWidget::plyActivated, this, [this](int ply) {
+        game_->goToPly(ply);
+        boardFromGame();
+        updateTurnIndicator();
+    });
+
+    auto* analysisDock = new QDockWidget(tr("ANALYSIS"), this);
+    analysisDock->setObjectName("analysisDock");
+    analysis_ = new AnalysisPanel(analysisDock);
+    analysisDock->setWidget(analysis_);
+    addDockWidget(Qt::RightDockWidgetArea, analysisDock);
+    connect(analysis_, &AnalysisPanel::pvHovered, this, &MainWindow::updateArrowFromPv);
+
+    auto* tabDock = new QDockWidget(tr("TOURNAMENT"), this);
+    tabDock->setObjectName("tabDock");
+    auto* tourWidget = new QWidget(tabDock);
+    auto* tourLay = new QVBoxLayout(tourWidget);
+    tourLay->setContentsMargins(6, 6, 6, 6);
+    tournamentProgress_ = new QProgressBar(tourWidget);
+    tournamentProgress_->setTextVisible(true);
+    standings_ = new QTableWidget(tourWidget);
+    standings_->setColumnCount(5);
+    standings_->setHorizontalHeaderLabels({tr("Engine"), tr("G"), tr("W"), tr("D"), tr("L")});
+    auto* standingsHeader = standings_->horizontalHeader();
+    standingsHeader->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int c = 1; c < 5; ++c) standingsHeader->setSectionResizeMode(c, QHeaderView::ResizeToContents);
+    standingsHeader->setDefaultAlignment(Qt::AlignCenter);
+    standingsHeader->setMinimumSectionSize(36);
+    standings_->setMinimumWidth(280);
+    standings_->verticalHeader()->setVisible(false);
+    standings_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    standings_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    auto* exportBtn = new QPushButton(tr("Export standings"), tourWidget);
+    connect(exportBtn, &QPushButton::clicked, this, [this]() {
+        const QString f = QFileDialog::getSaveFileName(this, tr("Export standings"), {}, tr("Text (*.txt);;CSV (*.csv)"));
+        if (f.isEmpty()) return;
+        QFile file(f);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return;
+        QTextStream out(&file);
+        out << "Engine\tGames\tWins\tDraws\tLosses\tScore\tPerf\n";
+        if (tournament_) {
+            for (const auto& s : tournament_->standings())
+                out << s.name << '\t' << s.games << '\t' << s.wins << '\t' << s.draws << '\t' << s.losses
+                    << '\t' << QString::number(s.score(), 'f', 1) << '\t' << QString::number(s.performance(), 'f', 1) << '\n';
+        }
+    });
+    tourLay->addWidget(tournamentProgress_);
+    tourLay->addWidget(standings_, 1);
+    tourLay->addWidget(exportBtn);
+    tabDock->setWidget(tourWidget);
+    addDockWidget(Qt::RightDockWidgetArea, tabDock);
+
+    setTabPosition(Qt::RightDockWidgetArea, QTabWidget::North);
+    tabifyDockWidget(moveDock, analysisDock);
+    tabifyDockWidget(analysisDock, tabDock);
+    moveDock->raise();
+    resizeDocks({moveDock}, {320}, Qt::Horizontal);
+
+    // Closed panels must be reachable again: every dock gets a View menu entry.
+    if (viewMenu_) {
+        viewMenu_->addSeparator();
+        for (QDockWidget* dock : {engineDock, moveDock, analysisDock, tabDock}) {
+            QAction* act = dock->toggleViewAction();
+            act->setText(dock->windowTitle());
+            viewMenu_->addAction(act);
+        }
+    }
+}
+
+void MainWindow::applyStyle() {
+    const int mode = std::clamp(uiMode_, 0, uiStyleCount() - 1);
+    qApp->setStyleSheet(buildStyleSheet(UiStyleMode(mode)));
+    QPalette pal = qApp->palette();
+    const UiPalette& p = uiPalette(UiStyleMode(mode));
+    pal.setColor(QPalette::Window, p.window);
+    pal.setColor(QPalette::WindowText, p.text);
+    pal.setColor(QPalette::Base, p.windowAlt);
+    pal.setColor(QPalette::AlternateBase, p.panelAlt);
+    pal.setColor(QPalette::Text, p.text);
+    pal.setColor(QPalette::Button, p.panel);
+    pal.setColor(QPalette::ButtonText, p.text);
+    pal.setColor(QPalette::Highlight, p.accent);
+    const QColor hiText = p.accent.lightness() > 150 ? QColor("#10151c") : QColor("#ffffff");
+    pal.setColor(QPalette::HighlightedText, hiText);
+    pal.setColor(QPalette::ToolTipBase, p.panel);
+    pal.setColor(QPalette::ToolTipText, p.text);
+    qApp->setPalette(pal);
+}
+
+void MainWindow::setUiMode(int mode) {
+    uiMode_ = std::clamp(mode, 0, uiStyleCount() - 1);
+    applyStyle();
+}
+
+// ------------------------------------------------------------------ settings
+void MainWindow::loadSettings() {
+    // setChecked() on the saved actions emits toggled -> saveSettings(), which would
+    // write the default dock layout before restoreState() gets its turn.
+    loadingSettings_ = true;
+    const QString theme = settings_.value("boardTheme", "marble").toString();
+    boardThemeId_ = theme;
+    pieceSetId_ = settings_.value("pieceSet", "classic").toString();
+    customPieceDir_ = settings_.value("customPieceDir").toString();
+    setCustomPieceSetDir(customPieceDir_);
+    board_->setThemeId(theme);
+    uiMode_ = settings_.value("uiStyle", 0).toInt();
+    applyStyle();
+    showCoords_ = settings_.value("showCoords", true).toBool();
+    showLegal_ = settings_.value("showLegal", true).toBool();
+    animEnabled_ = settings_.value("animate", true).toBool();
+    soundEnabled_ = settings_.value("sound", true).toBool();
+    pieceScale_ = settings_.value("pieceScale", 100).toInt();
+    board_->setShowCoordinates(showCoords_);
+    board_->setShowLegalMoves(showLegal_);
+    board_->setPieceSetScale(pieceScale_ / 100.0);
+    board_->setPieceSetId(pieceSetId_);
+    coordsAction_->setChecked(showCoords_);
+    legalAction_->setChecked(showLegal_);
+    animAction_->setChecked(animEnabled_);
+    soundAction_->setChecked(soundEnabled_);
+    multiPv_ = settings_.value("multiPv", 3).toInt();
+    minutesBox_->setValue(settings_.value("minutes", 5).toInt());
+    incrementBox_->setValue(settings_.value("increment", 3).toInt());
+    whiteEngineId_ = settings_.value("whiteEngine").toString();
+    blackEngineId_ = settings_.value("blackEngine").toString();
+    refreshEngineCombos();
+    pgnBookPath_ = settings_.value("pgnBookFile").toString();
+    if (!pgnBookPath_.isEmpty() && pgnBook_.loadFile(pgnBookPath_) && clearBookAct_)
+        clearBookAct_->setEnabled(true);
+    const QString fen = settings_.value("lastFen").toString();
+    if (!fen.isEmpty()) game_->setFen(fen);
+    boardFromGame();
+    restoreGeometry(settings_.value("geometry").toByteArray());
+    restoreState(settings_.value("windowState").toByteArray());
+    if (evalGraphAct_) evalGraphAct_->setChecked(settings_.value("showEvalGraph", true).toBool());
+    if (capturedAct_) capturedAct_->setChecked(settings_.value("showCaptured", true).toBool());
+    if (statsAct_) statsAct_->setChecked(settings_.value("showStats", true).toBool());
+    loadingSettings_ = false;
+    // The setChecked() calls above could not save while loading; apply the panel state now.
+    if (evalGraphAct_) setPanelVisible(evalGraph_, evalGraphAct_->isChecked());
+    if (capturedAct_) setPanelVisible(captured_, capturedAct_->isChecked());
+    if (statsAct_) setPanelVisible(engineStats_, statsAct_->isChecked());
+}
+
+void MainWindow::setPanelVisible(QWidget* w, bool on) {
+    if (!w) return;
+    w->setVisible(on);
+    // A QFormLayout row keeps its label separately; hide it together with the widget.
+    if (QWidget* parent = w->parentWidget()) {
+        if (auto* form = qobject_cast<QFormLayout*>(parent->layout())) {
+            if (QWidget* label = form->labelForField(w)) label->setVisible(on);
+        }
+    }
+}
+
+void MainWindow::saveSettings() {
+    if (loadingSettings_) return;
+    settings_.setValue("boardTheme", boardThemeId_);
+    settings_.setValue("pieceSet", pieceSetId_);
+    settings_.setValue("customPieceDir", customPieceDir_);
+    settings_.setValue("uiStyle", uiMode_);
+    settings_.setValue("showCoords", showCoords_);
+    settings_.setValue("showLegal", showLegal_);
+    settings_.setValue("animate", animEnabled_);
+    settings_.setValue("sound", soundEnabled_);
+    if (evalGraphAct_) settings_.setValue("showEvalGraph", evalGraphAct_->isChecked());
+    if (capturedAct_) settings_.setValue("showCaptured", capturedAct_->isChecked());
+    if (statsAct_) settings_.setValue("showStats", statsAct_->isChecked());
+    settings_.setValue("pieceScale", pieceScale_);
+    settings_.setValue("multiPv", multiPv_);
+    settings_.setValue("minutes", minutesBox_->value());
+    settings_.setValue("increment", incrementBox_->value());
+    settings_.setValue("whiteEngine", whiteEngineCombo_->currentData().toString());
+    settings_.setValue("blackEngine", blackEngineCombo_->currentData().toString());
+    settings_.setValue("pgnBookFile", pgnBookPath_);
+    settings_.setValue("lastFen", game_->fen());
+    settings_.setValue("geometry", saveGeometry());
+    settings_.setValue("windowState", saveState());
+}
+
+void MainWindow::closeEvent(QCloseEvent* e) {
+    saveSettings();
+    stopAll();
+    e->accept();
+}
+
+// ------------------------------------------------------------------ helpers
+bool MainWindow::enginePlayable(int side) const {
+    return side == WHITE ? !whiteHuman_ : !blackHuman_;
+}
+
+bool MainWindow::humanFlagForSide(int side) const {
+    return side == WHITE ? whiteHuman_ : blackHuman_;
+}
+
+void MainWindow::refreshEngineCombos() {
+    const QString wKeep = whiteEngineCombo_ ? whiteEngineCombo_->currentData().toString() : whiteEngineId_;
+    const QString bKeep = blackEngineCombo_ ? blackEngineCombo_->currentData().toString() : blackEngineId_;
+    if (!whiteEngineCombo_) return;
+    whiteEngineCombo_->clear();
+    blackEngineCombo_->clear();
+    for (const auto& e : registry_->engines()) {
+        whiteEngineCombo_->addItem(e.name, e.id);
+        blackEngineCombo_->addItem(e.name, e.id);
+    }
+    const int wi = whiteEngineCombo_->findData(wKeep.isEmpty() ? whiteEngineId_ : wKeep);
+    const int bi = blackEngineCombo_->findData(bKeep.isEmpty() ? blackEngineId_ : bKeep);
+    if (wi >= 0) whiteEngineCombo_->setCurrentIndex(wi);
+    if (bi >= 0) blackEngineCombo_->setCurrentIndex(bi);
+    else if (blackEngineCombo_->count() > 1) blackEngineCombo_->setCurrentIndex(1);
+}
+
+void MainWindow::boardFromGame() {
+    board_->setPosition(game_->position());
+    if (game_->ply() > 0) {
+        const Move m = game_->moveAt(game_->currentPly() - 1);
+        board_->setLastMove(m);
+        if (game_->position().inCheck()) board_->setCheckSquare(game_->position().king(game_->position().stm));
+        else board_->setCheckSquare(-1);
+    } else {
+        board_->setLastMove(Move());
+        board_->setCheckSquare(-1);
+    }
+    moveList_->refresh();
+    updateTurnIndicator();
+    updateOpeningLabel(game_);
+    if (evalHistory_.isEmpty()) evalHistory_ = {0};
+    const int need = game_->ply() + 1;
+    if (evalHistory_.size() < need) evalHistory_.resize(need, evalHistory_.isEmpty() ? 0 : evalHistory_.last());
+    if (evalHistory_.size() > need) evalHistory_.resize(need);
+    if (evalGraph_) evalGraph_->setHistory(evalHistory_, game_->currentPly());
+    if (captured_) captured_->setPosition(game_->position());
+    if (engineStats_) engineStats_->setPosition(game_->position(), game_->currentPly());
+    if (analysis_) analysis_->setBoardPosition(game_->position(), game_->currentPly());
+    updateAnalysisCastling(game_, game_->currentPly());
+}
+
+void MainWindow::updateAnalysisCastling(const Game* g, int ply) {
+    if (!analysis_) return;
+    QString white, black;
+    if (g) {
+        const int last = std::min(ply, g->ply());
+        for (int i = 1; i <= last; ++i) {
+            const QString san = g->sanAt(i - 1);
+            const bool whiteMove = (i % 2) == 1; // ply 1 = White's first move
+            if (san.startsWith("O-O-O")) {
+                if (whiteMove) white = QStringLiteral("O-O-O");
+                else black = QStringLiteral("O-O-O");
+            } else if (san.startsWith("O-O")) {
+                if (whiteMove) white = QStringLiteral("O-O");
+                else black = QStringLiteral("O-O");
+            }
+        }
+    }
+    analysis_->setPlayedCastling(white, black);
+}
+
+void MainWindow::updateClocks(int color, qint64 ms) {
+    if (color == WHITE) whiteClock_->setTimeMs(ms);
+    else blackClock_->setTimeMs(ms);
+    const bool low = ms < 20000;
+    if (color == WHITE) whiteClock_->setLowTime(low);
+    else blackClock_->setLowTime(low);
+}
+
+void MainWindow::setStatusText(const QString& text) { statusLabel_->setText(text); }
+
+void MainWindow::flashResult(const QString& text, bool good) {
+    turnLabel_->setText(text);
+    turnLabel_->setStyleSheet(QString("font-weight:700;color:%1;").arg(good ? "#f2c46a" : "#ef8078"));
+    setStatusText(text);
+}
+
+void MainWindow::updateTurnIndicator() {
+    if (!gameInProgress_) {
+        if (!game_->finished()) {
+            turnLabel_->setStyleSheet("color:#a9b6c7;font-weight:600;");
+            turnLabel_->setText(game_->position().stm == WHITE ? tr("White to move") : tr("Black to move"));
+            whiteClock_->setActive(false);
+            blackClock_->setActive(false);
+        }
+        return;
+    }
+    const bool white = game_->position().stm == WHITE;
+    turnLabel_->setStyleSheet("color:#a9b6c7;font-weight:600;");
+    turnLabel_->setText(white ? tr("White to move") : tr("Black to move"));
+    whiteClock_->setActive(white);
+    blackClock_->setActive(!white);
+    evalBar_->setFlipped(board_->flipped());
+}
+
+namespace {
+// Walks the game from its starting position and returns the deepest opening name
+// recognised along the way. The last known name sticks, so the label does not
+// blank out as soon as play leaves the part of the tree the table covers.
+QString openingNameFor(Game* g) {
+    if (!g) return QString();
+    Position pos;
+    if (g->startFen().isEmpty()) pos.setStartPos();
+    else if (!pos.setFen(g->startFen().toStdString())) return QString();
+    QString name = openings::nameFor(pos);
+    const int ply = g->currentPly();
+    for (int i = 0; i < ply; ++i) {
+        const Move m = g->moveAt(i);
+        if (m.isNull()) break;
+        pos.makeMove(m);
+        const QString deeper = openings::nameFor(pos);
+        if (!deeper.isEmpty()) name = deeper;
+    }
+    return name;
+}
+} // namespace
+
+void MainWindow::updateOpeningLabel(Game* g) {
+    if (!openingLabel_) return;
+    const QString name = openingNameFor(g);
+    openingLabel_->setText(name);
+    openingLabel_->setToolTip(name.isEmpty() ? QString() : tr("Opening recognised from the position"));
+    openingLabel_->setVisible(!name.isEmpty());
+}
+
+void MainWindow::onPositionChanged() {
+    if (ignoreMoves_) return;
+    boardFromGame();
+    setInteractiveForTurn();
+    updateTurnIndicator();
+    // The analyser was only ever started once, so after a move it kept showing the
+    // previous position and "Play engine move" replayed a stale (often illegal) move.
+    if (analysisMode_ && gameInProgress_ && !game_->finished()) refreshAnalysisForPosition();
+}
+
+void MainWindow::setInteractiveForTurn() {
+    if (!gameInProgress_ || analysisMode_ || game_->finished() || !game_->isAtTip()) {
+        board_->setInteractive(false);
+        return;
+    }
+    const int stm = game_->position().stm;
+    const bool human = stm == WHITE ? whiteHuman_ : blackHuman_;
+    board_->setHumanSide(human ? stm : -1);
+    board_->setInteractive(human);
+}
+
+void MainWindow::goToFirstPly() {
+    if (!gameInProgress_) return;
+    if (whiteEngine_) whiteEngine_->stop();
+    if (blackEngine_) blackEngine_->stop();
+    pendingEngineSide_ = -1;
+    game_->goToPly(0);
+    boardFromGame();
+    updateTurnIndicator();
+}
+
+void MainWindow::goToPrevPly() {
+    if (!gameInProgress_) return;
+    if (whiteEngine_) whiteEngine_->stop();
+    if (blackEngine_) blackEngine_->stop();
+    pendingEngineSide_ = -1;
+    game_->goBack();
+    boardFromGame();
+    updateTurnIndicator();
+}
+
+void MainWindow::goToNextPly() {
+    if (!gameInProgress_) return;
+    if (whiteEngine_) whiteEngine_->stop();
+    if (blackEngine_) blackEngine_->stop();
+    pendingEngineSide_ = -1;
+    game_->goForward();
+    boardFromGame();
+    updateTurnIndicator();
+}
+
+void MainWindow::goToLastPly() {
+    if (!gameInProgress_) return;
+    if (whiteEngine_) whiteEngine_->stop();
+    if (blackEngine_) blackEngine_->stop();
+    pendingEngineSide_ = -1;
+    game_->goToPly(game_->ply());
+    boardFromGame();
+    updateTurnIndicator();
+}
+
+// ------------------------------------------------------------------ game flow
+void MainWindow::newGameDialog() {
+    NewGameDialog dlg(registry_, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    startGame(dlg.whiteEngineId(), dlg.whiteIsHuman(), dlg.blackEngineId(), dlg.blackIsHuman(),
+              dlg.timeControl(), dlg.startFen());
+}
+
+void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QString& blackId, bool blackHuman,
+                           const TimeControl& tc, const QString& fen, bool analyseMode) {
+    stopAll();
+    stopAnalysisSearch();
+    const bool engineGame = !whiteHuman && !blackHuman;
+    game_->setMode(engineGame ? GameMode::EngineVsEngine : (whiteHuman && blackHuman ? GameMode::HumanVsHuman : GameMode::HumanVsEngine));
+    whiteHuman_ = whiteHuman;
+    blackHuman_ = blackHuman;
+    whiteEngineId_ = whiteId;
+    blackEngineId_ = blackId;
+    game_->setTimeControl(tc);
+
+    if ((whiteHuman && !blackHuman) || (!whiteHuman && blackHuman)) {
+        board_->setFlipped(blackHuman);
+        evalBar_->setFlipped(board_->flipped());
+    }
+
+    GameTags tags;
+    tags.white = whiteHuman ? tr("Human") : engineNameFor(whiteId);
+    tags.black = blackHuman ? tr("Human") : engineNameFor(blackId);
+    tags.event = tr("ArenaGUI casual game");
+    QString err;
+    if (!fen.isEmpty()) {
+        if (!game_->setFen(fen, &err)) { QMessageBox::warning(this, tr("Invalid FEN"), err); return; }
+        game_->newGame(fen, tags);
+    } else {
+        game_->newGame(QString(), tags);
+    }
+    if (tc.enabled) {
+        game_->setRemaining(WHITE, tc.baseMs);
+        game_->setRemaining(BLACK, tc.baseMs);
+    }
+    gameInProgress_ = true;
+    pendingEngineSide_ = -1;
+    evalBar_->setEval(0, false, 0);
+    evalLabel_->setText("0.00");
+    evalHistory_ = {0};
+    if (evalGraph_) evalGraph_->setHistory(evalHistory_, 0);
+    if (engineStats_) engineStats_->clear();
+    whiteClock_->setPlayerName(tags.white);
+    blackClock_->setPlayerName(tags.black);
+    analysis_->clear();
+    board_->clearArrows();
+    boardFromGame();
+    setInteractiveForTurn();
+
+    // workers
+    if (!whiteHuman) {
+        EngineProfile* p = registry_->find(whiteId);
+        if (!p) { QMessageBox::warning(this, tr("Engine"), tr("White engine not found.")); gameInProgress_ = false; return; }
+        whiteEngine_ = new EngineWorker(*p, this);
+        QString e2;
+        if (!whiteEngine_->start(&e2)) {
+            QMessageBox::warning(this, tr("Engine failed"), e2);
+            whiteEngine_ = nullptr;
+        } else {
+            connect(whiteEngine_, &EngineWorker::logLine, this, [this](const QString& t, bool fromEngine) {
+                if (fromEngine) analysis_->appendRaw(t);
+            });
+            connect(whiteEngine_, &EngineWorker::info, this, [this](const EngineInfo& i) {
+                if (i.multipv == 1) updateEvalFromInfo(WHITE, i);
+                if (!analysisMode_) analysis_->addInfo(i);
+            });
+            connect(whiteEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString&) {
+                handleEngineBestMove(WHITE, m);
+            });
+            connect(whiteEngine_, &EngineWorker::engineDied, this, [this](const QString& r) { handleEngineDeath(WHITE, r); });
+        }
+    }
+    if (!blackHuman) {
+        EngineProfile* p = registry_->find(blackId);
+        if (!p) { QMessageBox::warning(this, tr("Engine"), tr("Black engine not found.")); gameInProgress_ = false; return; }
+        blackEngine_ = new EngineWorker(*p, this);
+        QString e2;
+        if (!blackEngine_->start(&e2)) {
+            QMessageBox::warning(this, tr("Engine failed"), e2);
+            blackEngine_ = nullptr;
+        } else {
+            connect(blackEngine_, &EngineWorker::logLine, this, [this](const QString& t, bool fromEngine) {
+                if (fromEngine) analysis_->appendRaw(t);
+            });
+            connect(blackEngine_, &EngineWorker::info, this, [this](const EngineInfo& i) {
+                if (i.multipv == 1) updateEvalFromInfo(BLACK, i);
+                if (!analysisMode_) analysis_->addInfo(i);
+            });
+            connect(blackEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString&) {
+                handleEngineBestMove(BLACK, m);
+            });
+            connect(blackEngine_, &EngineWorker::engineDied, this, [this](const QString& r) { handleEngineDeath(BLACK, r); });
+        }
+    }
+
+    if (tc.enabled) game_->startClock(WHITE);
+    setStatusText(tr("Game started: %1 vs %2").arg(tags.white, tags.black));
+    maybeStartEngine();
+}
+
+QString MainWindow::engineNameFor(const QString& id) const {
+    if (const EngineProfile* p = const_cast<EngineRegistry*>(registry_)->find(id)) return p->name;
+    return tr("Engine");
+}
+
+void MainWindow::onBoardMove(Move m) {
+    if (!gameInProgress_ || game_->finished()) return;
+    if (!game_->play(m)) return;
+}
+
+void MainWindow::onGameMoved(int ply, Move m, const QString& san) {
+    const int moved = game_->position().stm == WHITE ? BLACK : WHITE;
+    if (animEnabled_) board_->animateMove(m, moved);
+    boardFromGame();
+    setInteractiveForTurn();
+    const bool capture = m.isCapture();
+    if (capture) board_->setLastMove(m);
+    beep(capture ? 1 : 0);
+    evalBar_->setFlipped(board_->flipped());
+    moveList_->refresh();
+    board_->clearArrows();
+    if (game_->finished()) {
+        gameInProgress_ = false;
+        board_->setInteractive(false);
+        return;
+    }
+    maybeStartEngine();
+}
+
+void MainWindow::maybeStartEngine() {
+    if (!gameInProgress_ || analysisMode_ || game_->finished() || game_->currentPly() != game_->ply()) return;
+    if (bookMovePending_) return;
+    const int stm = game_->position().stm;
+    if (!enginePlayable(stm)) return;
+    if (tryBookMove()) return;
+    EngineWorker* w = stm == WHITE ? whiteEngine_ : blackEngine_;
+    if (!w) return;
+    startEngine(w);
+}
+
+// Plays a move from the user's own PGN repertoire instead of searching.
+bool MainWindow::tryBookMove() {
+    if (pgnBook_.isEmpty() || bookMovePending_) return false;
+    if (game_->currentPly() != game_->ply()) return false;
+    if (game_->ply() >= PgnBook::bookPlies) return false;
+    const Move m = pgnBook_.probe(game_->position(), bookRng_);
+    if (m.isNull()) return false;
+    const int side = game_->position().stm;
+    const int ply = game_->ply();
+
+    bookMovePending_ = true;
+    EngineWorker* mover = side == WHITE ? whiteEngine_ : blackEngine_;
+    setStatusText(tr("%1 plays a move from your PGN book").arg(mover ? mover->name() : tr("Engine")));
+    QTimer::singleShot(180, this, [this, m, ply]() {
+        bookMovePending_ = false;
+        if (!gameInProgress_ || game_->finished() || game_->ply() != ply) return;
+        if (!game_->play(m)) maybeStartEngine();
+    });
+    return true;
+}
+
+void MainWindow::choosePgnBook() {
+    const QString start = pgnBookPath_.isEmpty() ? QString() : QFileInfo(pgnBookPath_).absolutePath();
+    const QString path = QFileDialog::getOpenFileName(this, tr("Opening book from PGN"), start,
+                                                      tr("PGN files (*.pgn);;All files (*)"));
+    if (path.isEmpty()) return;
+    QString err;
+    const bool loaded = pgnBook_.loadFile(path, &err);
+    if (!loaded) {
+        pgnBook_.clear();
+        if (clearBookAct_) clearBookAct_->setEnabled(false);
+        QMessageBox::warning(this, tr("PGN opening book"),
+                             err.isEmpty() ? tr("No games could be read from this file.") : err);
+        return;
+    }
+    pgnBookPath_ = path;
+    if (clearBookAct_) clearBookAct_->setEnabled(true);
+    setStatusText(tr("PGN book: %1 games, %2 positions (first %3 plies)")
+                      .arg(pgnBook_.gameCount()).arg(pgnBook_.entryCount()).arg(PgnBook::bookPlies));
+}
+
+void MainWindow::clearPgnBook() {
+    pgnBook_.clear();
+    pgnBookPath_.clear();
+    if (clearBookAct_) clearBookAct_->setEnabled(false);
+    setStatusText(tr("PGN opening book cleared"));
+}
+
+void MainWindow::startEngine(EngineWorker* w) {
+    if (!w || !w->isReady()) {
+        QTimer::singleShot(60, this, [this]() { maybeStartEngine(); });
+        return;
+    }
+    pendingEngineSide_ = game_->position().stm;
+    if (!analysisMode_) {
+        analysis_->setBoardPosition(game_->position(), game_->currentPly());
+        analysis_->beginSession(w->name(), 1);
+        if (QWidget* p = analysis_->parentWidget()) {
+            while (p && !qobject_cast<QDockWidget*>(p)) p = p->parentWidget();
+            if (auto* dw = qobject_cast<QDockWidget*>(p)) dw->raise();
+        }
+    }
+    sendPosition(w);
+    GoParams p;
+    if (game_->timeControl().enabled) {
+        p.wtime = int(std::max<qint64>(1, game_->remainingMs(WHITE)));
+        p.btime = int(std::max<qint64>(1, game_->remainingMs(BLACK)));
+        p.winc = int(game_->timeControl().incMs);
+        p.binc = int(game_->timeControl().incMs);
+    } else {
+        p.movetime = 4000;
+    }
+    w->go(p);
+    setStatusText(tr("%1 is thinking…").arg(w->name()));
+    const int side = pendingEngineSide_;
+    const int seq = ++goSeq_;
+    QTimer::singleShot(45000, this, [this, side, seq]() {
+        if (!gameInProgress_ || game_->finished()) return;
+        if (pendingEngineSide_ != side || goSeq_ != seq) return;
+        MoveList list;
+        list.reserve(256);
+        game_->position().genMoves(list);
+        for (Move cand : list) {
+            if (game_->position().isLegal(cand)) {
+                pendingEngineSide_ = -1;
+                game_->play(cand);
+                setStatusText(tr("Engine timed out — fallback move played."));
+                return;
+            }
+        }
+    });
+}
+
+void MainWindow::sendPosition(EngineWorker* worker) {
+    if (!worker) return;
+    worker->setPosition(QString::fromStdString(game_->position().fen()), QString());
+}
+
+void MainWindow::handleEngineBestMove(int side, const QString& move) {
+    if (!gameInProgress_ || game_->finished()) return;
+    if (pendingEngineSide_ != side) return;
+    pendingEngineSide_ = -1;
+    if (!game_->isAtTip()) game_->goToPly(game_->ply());
+    if (move.isEmpty() || move == "(none)" || move == "0000") return;
+    Move m = game_->position().parseUci(move.toStdString());
+    if (m.isNull() || !game_->play(m)) {
+        MoveList list;
+        list.reserve(256);
+        game_->position().genMoves(list);
+        for (Move cand : list) {
+            if (game_->position().isLegal(cand) && game_->play(cand)) return;
+        }
+    }
+}
+
+void MainWindow::handleEngineDeath(int side, const QString& reason) {
+    if (!gameInProgress_ || game_->finished()) return;
+    QMessageBox::warning(this, tr("Engine problem"), reason);
+    gameInProgress_ = false;
+    board_->setInteractive(false);
+    if (side == WHITE) game_->forceResult(GameResult::BlackWin, tr("White engine failed"));
+    else game_->forceResult(GameResult::WhiteWin, tr("Black engine failed"));
+}
+
+void MainWindow::updateEvalFromInfo(int side, const EngineInfo& info) {
+    // The tournament owns the board through its own Game, so gameInProgress_ stays
+    // false there - without this check the eval bar froze for whole tournaments.
+    const bool tournamentRunning = tournament_ && tournament_->running();
+    if (!gameInProgress_ && !analysisMode_ && !tournamentRunning) return;
+    int cp = info.hasMate ? (info.mate > 0 ? 10000 : -10000) : info.scoreCp;
+    int signedCp = side == WHITE ? cp : -cp;
+    // Mate distance has to follow the same side flip, otherwise a mate for Black
+    // fills the bar as if White were winning.
+    const int signedMate = info.hasMate ? (signedCp > 0 ? std::abs(info.mate) : -std::abs(info.mate)) : 0;
+    evalBar_->setEval(signedCp, info.hasMate, signedMate);
+    if (game_) {
+        const int ply = game_->currentPly();
+        if (ply >= 0 && ply < evalHistory_.size()) evalHistory_[ply] = signedCp;
+        else if (ply >= 0) { evalHistory_.resize(ply + 1, signedCp); evalHistory_[ply] = signedCp; }
+        if (evalGraph_) evalGraph_->setHistory(evalHistory_, ply);
+    }
+    if (engineStats_) {
+        engineStats_->setEval(signedCp, info.hasMate, signedMate);
+        engineStats_->setSearch(info.depth, info.nodes, info.nps);
+    }
+    // Every number here is White's perspective (like the bar), so a mate against
+    // White is labelled "-M3" instead of an ambiguous "M3".
+    QString text = info.hasMate ? QString("%1M%2").arg(signedMate > 0 ? "" : "-").arg(std::abs(info.mate))
+                                : QString("%1%2").arg(signedCp > 0 ? "+" : "").arg(signedCp / 100.0, 0, 'f', 2);
+    evalLabel_->setText(text);
+    setStatusText(tr("depth %1 · %2 kn/s · %3").arg(info.depth).arg(info.nps / 1000).arg(text));
+}
+
+// ------------------------------------------------------------------ analysis
+void MainWindow::toggleAnalysis(bool on) {
+    if (on && tournament_ && tournament_->running()) {
+        analyseAction_->setChecked(false);
+        setStatusText(tr("Stop the tournament before analysing."));
+        return;
+    }
+    analysisMode_ = on;
+    board_->clearArrows();
+    if (on) {
+        if (whiteEngine_) whiteEngine_->stop();
+        if (blackEngine_) blackEngine_->stop();
+        pendingEngineSide_ = -1;
+        setInteractiveForTurn();
+        startAnalysisSearch();
+        setStatusText(tr("Analysis mode — engines will not move."));
+    } else {
+        stopAnalysisSearch();
+        analysis_->endSession();
+        evalBar_->setEval(0, false, 0);
+        evalLabel_->setText("0.00");
+        setInteractiveForTurn();
+        setStatusText(tr("Analysis off"));
+        if (gameInProgress_ && !game_->finished()) maybeStartEngine();
+    }
+    updateTurnIndicator();
+}
+
+void MainWindow::startAnalysisSearch() {
+    stopAnalysisSearch();
+    const QString id = whiteEngineCombo_->currentData().toString();
+    EngineProfile* p = registry_->find(id);
+    if (!p) return;
+    analyser_ = new EngineWorker(*p, this);
+    QString err;
+    if (!analyser_->start(&err)) {
+        setStatusText(tr("Analysis engine failed: %1").arg(err));
+        analyser_ = nullptr;
+        return;
+    }
+    analysis_->setBoardPosition(game_->position(), game_->currentPly());
+    analysis_->beginSession(p->name, multiPv_);
+    connect(analyser_, &EngineWorker::logLine, this, [this](const QString& t, bool fromEngine) {
+        if (fromEngine) analysis_->appendRaw(t);
+    });
+    connect(analyser_, &EngineWorker::info, this, [this](const EngineInfo& info) {
+        analysis_->addInfo(info);
+        updateEvalFromInfo(game_->position().stm, info);
+        if (info.multipv == 1 && !info.pv.isEmpty()) updateArrowFromPv(info.pv);
+    });
+    auto runPtr = std::make_shared<std::function<void()>>();
+    *runPtr = [this, runPtr]() {
+        if (!analyser_) return;
+        if (!analyser_->isReady()) { QTimer::singleShot(60, this, *runPtr); return; }
+        sendPosition(analyser_);
+        analyser_->setMultiPv(multiPv_);
+        analyser_->setOption("UCI_AnalyseMode", true);
+        GoParams p2;
+        p2.infinite = true;
+        analyser_->go(p2);
+    };
+    (*runPtr)();
+}
+
+void MainWindow::refreshAnalysisForPosition() {
+    if (!analysisMode_ || !analyser_) return;
+    analysis_->clear();
+    analysis_->setBoardPosition(game_->position(), game_->currentPly());
+    analyser_->stop();
+    auto runPtr = std::make_shared<std::function<void()>>();
+    auto tries = std::make_shared<int>(0);
+    *runPtr = [this, runPtr, tries]() {
+        if (!analyser_ || !analysisMode_) return;
+        if (!analyser_->isReady()) {
+            if (++*tries > 100) return;  // ~5 s, then give up quietly
+            QTimer::singleShot(50, this, *runPtr);
+            return;
+        }
+        sendPosition(analyser_);
+        GoParams params;
+        params.infinite = true;
+        analyser_->go(params);
+    };
+    QTimer::singleShot(60, this, *runPtr);
+}
+
+void MainWindow::stopAnalysisSearch() {
+    if (analyser_) {
+        analyser_->stop();
+        analyser_->quitGracefully();
+        analyser_->deleteLater();
+        analyser_ = nullptr;
+    }
+    analysis_->clear();
+}
+
+void MainWindow::abortHint() {
+    if (hinter_) {
+        hinter_->stop();
+        hinter_->quitGracefully();
+        hinter_->deleteLater();
+        hinter_ = nullptr;
+    }
+}
+
+
+
+void MainWindow::playEngineMove() {
+    if (!gameInProgress_ || game_->finished()) {
+        setStatusText(tr("Start or load a game to play an engine move."));
+        return;
+    }
+    if (!game_->isAtTip()) {
+        setStatusText(tr("Go to the latest position to play a move."));
+        return;
+    }
+    // In analysis mode the top line is already the engine's suggestion.
+    if (analysisMode_ && analyser_) {
+        const QVector<Move> pv = analysis_->pvAt(0);
+        if (!pv.isEmpty() && game_->position().isLegal(pv.first())) {
+            const Move m = pv.first();
+            const QString san = QString::fromStdString(game_->position().toSan(m));
+            if (game_->play(m)) {
+                setStatusText(tr("Played engine move: %1").arg(san));
+                return;
+            }
+        }
+    }
+    // Otherwise ask the engine directly. This also covers positions loaded from
+    // FEN/PGN, where both sides are human and no analysis is running.
+    if (mover_) {
+        setStatusText(tr("The engine is still thinking..."));
+        return;
+    }
+    const QString id = game_->position().stm == WHITE ? whiteEngineCombo_->currentData().toString()
+                                                     : blackEngineCombo_->currentData().toString();
+    EngineProfile* profile = registry_->find(id);
+    if (!profile || !profile->isValid()) {
+        setStatusText(tr("No engine available. Pick an engine for this side first."));
+        return;
+    }
+    EngineWorker* worker = new EngineWorker(*profile, this);
+    mover_ = worker;
+    worker->setLogging(false);
+    QString err;
+    if (!worker->start(&err)) {
+        mover_ = nullptr;
+        worker->deleteLater();
+        setStatusText(tr("Engine failed to start: %1").arg(err));
+        return;
+    }
+    setStatusText(tr("Engine %1 is thinking...").arg(profile->name));
+    const QPointer<EngineWorker> guard(worker);
+    connect(worker, &EngineWorker::bestMove, this, [this, guard](const QString& mv, const QString&) {
+        if (!guard || mover_ != guard.data()) return;
+        if (mv.isEmpty() || mv == "(none)" || mv == "0000") {
+            setStatusText(tr("The engine has no move in this position."));
+            abortMover();
+            return;
+        }
+        Move m = game_->position().parseUci(mv.toStdString());
+        if (m.isNull() || !game_->position().isLegal(m)) {
+            setStatusText(tr("The engine move is not legal for this position."));
+            abortMover();
+            return;
+        }
+        const QString san = QString::fromStdString(game_->position().toSan(m));
+        if (!game_->play(m)) {
+            setStatusText(tr("The engine move could not be played."));
+            abortMover();
+            return;
+        }
+        setStatusText(tr("Played engine move: %1").arg(san));
+        abortMover();
+    });
+    connect(worker, &EngineWorker::engineDied, this, [this, guard](const QString& reason) {
+        if (!guard || mover_ != guard.data()) return;
+        setStatusText(tr("Engine move failed: %1").arg(reason));
+        abortMover();
+    });
+    auto runPtr = std::make_shared<std::function<void()>>();
+    auto tries = std::make_shared<int>(0);
+    *runPtr = [this, guard, runPtr, tries]() {
+        if (!guard || mover_ != guard.data()) return;
+        if (!guard->isReady()) {
+            if (++*tries > 200) {
+                setStatusText(tr("The engine did not start in time."));
+                abortMover();
+                return;
+            }
+            QTimer::singleShot(50, this, *runPtr);
+            return;
+        }
+        sendPosition(guard.data());
+        GoParams params;
+        params.movetime = 800;
+        guard->go(params);
+    };
+    (*runPtr)();
+    QTimer::singleShot(15000, this, [this, guard]() {
+        if (!guard || mover_ != guard.data()) return;
+        setStatusText(tr("The engine did not answer in time."));
+        abortMover();
+    });
+}
+void MainWindow::showHint() {
+    if (!gameInProgress_ || game_->finished()) return;
+    if (analysisMode_) {
+        const QVector<Move> pv = analysis_->pvAt(0);
+        if (!pv.isEmpty()) updateArrowFromPv(pv);
+        return;
+    }
+    abortHint();
+    const QString id = game_->position().stm == WHITE ? whiteEngineCombo_->currentData().toString()
+                                                      : blackEngineCombo_->currentData().toString();
+    EngineProfile* p = registry_->find(id);
+    if (!p) return;
+    hinter_ = new EngineWorker(*p, this);
+    hinter_->setLogging(false);
+    QString err;
+    if (!hinter_->start(&err)) { hinter_ = nullptr; setStatusText(err); return; }
+    connect(hinter_, &EngineWorker::bestMove, this, [this](const QString& mv, const QString&) {
+        if (mv.isEmpty()) return;
+        Move m = game_->position().parseUci(mv.toStdString());
+        if (m.isNull()) return;
+        QVector<BoardArrow> arrows;
+        BoardArrow a;
+        a.from = m.from();
+        a.to = m.to();
+        a.color = QColor(242, 196, 106, 230);
+        arrows.push_back(a);
+        board_->setArrows(arrows);
+        setStatusText(tr("Hint: %1").arg(game_->position().toSan(m)));
+        abortHint();
+    });
+    auto runPtr = std::make_shared<std::function<void()>>();
+    *runPtr = [this, runPtr]() {
+        if (!hinter_) return;
+        if (!hinter_->isReady()) { QTimer::singleShot(50, this, *runPtr); return; }
+        GoParams p2;
+        p2.depth = 16;
+        p2.movetime = 2500;
+        hinter_->go(p2);
+    };
+    (*runPtr)();
+}
+
+void MainWindow::abortMover() {
+    if (mover_) {
+        mover_->stop();
+        mover_->quitGracefully();
+        mover_->deleteLater();
+        mover_ = nullptr;
+    }
+}
+
+void MainWindow::updateArrowFromPv(const QVector<Move>& pv) {
+    QVector<BoardArrow> arrows;
+    int i = 0;
+    for (Move m : pv) {
+        if (i++ > 4) break;
+        BoardArrow a;
+        a.from = m.from();
+        a.to = m.to();
+        const int alpha = std::max(70, 220 - i * 40);
+        a.color = i == 1 ? QColor(120, 210, 255, 210) : QColor(120, 210, 255, alpha);
+        a.width = i == 1 ? 0 : std::max(2, 14 - i * 2);
+        arrows.push_back(a);
+    }
+    board_->setArrows(arrows);
+}
+
+void MainWindow::clearAnalysisArrows() { board_->clearArrows(); }
+
+// ------------------------------------------------------------------ misc
+void MainWindow::resignSide(int color) {
+    if (!gameInProgress_ || game_->finished()) return;
+    game_->resign(color);
+}
+
+void MainWindow::offerDraw() {
+    if (!gameInProgress_ || game_->finished()) return;
+    game_->declareDraw(tr("Draw agreed"));
+}
+
+void MainWindow::copyFen() {
+    QApplication::clipboard()->setText(game_->fen());
+    setStatusText(tr("FEN copied."));
+}
+
+void MainWindow::pasteFen() {
+    const QString fen = QApplication::clipboard()->text().trimmed();
+    if (fen.isEmpty()) { setStatusText(tr("Clipboard is empty.")); return; }
+    QString err;
+    if (!game_->setFen(fen, &err)) {
+        QMessageBox::warning(this, tr("Invalid FEN"), err);
+        return;
+    }
+    stopAll();
+    gameInProgress_ = true;
+    whiteHuman_ = true;
+    blackHuman_ = true;
+    whiteEngineId_.clear();
+    blackEngineId_.clear();
+    board_->setFlipped(game_->position().stm == BLACK);
+    evalBar_->setFlipped(board_->flipped());
+    boardFromGame();
+    setInteractiveForTurn();
+    updateTurnIndicator();
+    setStatusText(tr("Position loaded — you can play from here (both sides)."));
+}
+
+void MainWindow::savePgnDialog() {
+    PgnDialog dlg(PgnDialog::Mode::Save, this);
+    dlg.exec();
+    QString path = dlg.filePath();
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("Save PGN"), tr("Cannot write %1").arg(path));
+        return;
+    }
+    f.write(game_->pgn().toUtf8());
+    currentPgnPath_ = path;
+    setStatusText(tr("Saved %1").arg(path));
+}
+
+void MainWindow::loadPgnDialog() {
+    PgnDialog dlg(PgnDialog::Mode::Load, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    QString err;
+    if (!game_->loadPgn(dlg.text(), &err)) {
+        QMessageBox::warning(this, tr("Load PGN"), err);
+        return;
+    }
+    evalHistory_ = QVector<int>(game_->ply() + 1, 0);
+    game_->goToPly(game_->ply());
+    stopAll();
+    gameInProgress_ = true;
+    whiteHuman_ = true;
+    blackHuman_ = true;
+    whiteEngineId_.clear();
+    blackEngineId_.clear();
+    evalBar_->setFlipped(board_->flipped());
+    boardFromGame();
+    setInteractiveForTurn();
+    updateTurnIndicator();
+    setStatusText(tr("PGN loaded at final position — you can continue playing (both sides)."));
+}
+
+void MainWindow::beep(int kind) {
+    if (!soundEnabled_) return;
+    if (kind == 1 && captureSound_) captureSound_->play();
+    else if (moveSound_) moveSound_->play();
+}
+
+void MainWindow::endControlEngines() {
+    if (whiteEngine_) { whiteEngine_->quitGracefully(); whiteEngine_->deleteLater(); whiteEngine_ = nullptr; }
+    if (blackEngine_) { blackEngine_->quitGracefully(); blackEngine_->deleteLater(); blackEngine_ = nullptr; }
+    pendingEngineSide_ = -1;
+}
+
+void MainWindow::stopEngineMatch() {
+    // Sending "stop" alone is not enough: the engine answers with bestmove,
+    // that move gets played and maybeStartEngine() immediately hands the turn
+    // to the other engine, so an engine match kept running forever.
+    pendingEngineSide_ = -1;
+    ++goSeq_;  // cancels the pending 45 s fallback-move timer
+    bookMovePending_ = false;
+    if (whiteEngine_) whiteEngine_->stop();
+    if (blackEngine_) blackEngine_->stop();
+    // Hand both sides to the user so nothing restarts the engines.
+    whiteHuman_ = true;
+    blackHuman_ = true;
+    if (game_) game_->setMode(GameMode::HumanVsHuman);
+    if (game_) game_->stopClock();
+    setInteractiveForTurn();
+    updateTurnIndicator();
+    setStatusText(tr("Engines stopped — you can play on by hand."));
+}
+
+void MainWindow::stopAll() {
+    if (tournament_) tournament_->stop();
+    abortHint();
+    abortMover();
+    if (analyseAction_ && analyseAction_->isChecked()) {
+        const bool blocked = analyseAction_->blockSignals(true);
+        analyseAction_->setChecked(false);
+        analyseAction_->blockSignals(blocked);
+        analysisMode_ = false;
+    }
+    stopAnalysisSearch();
+    endControlEngines();
+    if (game_) game_->stopClock();
+}
+
+// ------------------------------------------------------------------ tournament
+void MainWindow::startTournament() {
+    if (tournament_ && tournament_->running()) { setStatusText(tr("A tournament is already running.")); return; }
+    const QString bookInfo = pgnBook_.isEmpty()
+        ? QString()
+        : tr("%1 games, %2 positions (first %3 plies)")
+              .arg(pgnBook_.gameCount()).arg(pgnBook_.entryCount()).arg(PgnBook::bookPlies);
+    TournamentDialog dlg(registry_, this, pgnBookPath_, bookInfo);
+    if (dlg.exec() != QDialog::Accepted) return;
+    TournamentConfig cfg = dlg.config();
+
+    // The dialog can pick its own PGN book; fall back to the one loaded from the Engine menu.
+    const QString chosen = dlg.pgnBookPath();
+    tournamentBookPath_.clear();
+    if (dlg.pgnBookCleared()) {
+        cfg.pgnBook = nullptr;
+    } else if (!chosen.isEmpty() && chosen != pgnBookPath_) {
+        QString err;
+        if (!tournamentBook_.loadFile(chosen, &err)) {
+            tournamentBook_.clear();
+            QMessageBox::warning(this, tr("Tournament book"),
+                                 err.isEmpty() ? tr("No games could be read from this file.") : err);
+            return;
+        }
+        tournamentBookPath_ = chosen;
+        cfg.pgnBook = &tournamentBook_;
+    } else if (!pgnBook_.isEmpty()) {
+        cfg.pgnBook = &pgnBook_;
+    }
+    if (cfg.engineIds.size() < 2) {
+        QMessageBox::information(this, tr("Tournament"), tr("Select at least two engines."));
+        return;
+    }
+    stopAll();
+    if (tournament_) { tournament_->deleteLater(); tournament_ = nullptr; }
+    gameInProgress_ = false;
+    board_->setInteractive(false);
+    tournament_ = new TournamentRunner(cfg, registry_, this);
+    connect(tournament_, &TournamentRunner::logMessage, this, [this](const QString& t) {
+        if (t.contains("<--")) analysis_->appendRaw(t);
+    });
+    connect(tournament_, &TournamentRunner::gameStarted, this, [this](int n, const QString& w, const QString& b) {
+        setStatusText(tr("Game %1/%2: %3 vs %4").arg(n).arg(tournament_->totalGames()).arg(w, b));
+        whiteClock_->setPlayerName(w);
+        blackClock_->setPlayerName(b);
+        evalBar_->setEval(0, false, 0);
+        evalLabel_->setText("0.00");
+        if (auto* tg = tournament_->currentGame()) {
+            moveList_->setGame(tg);
+            moveList_->refresh();
+        }
+    });
+    connect(tournament_, &TournamentRunner::progress, this, [this](int done, int total) {
+        tournamentProgress_->setMaximum(total);
+        tournamentProgress_->setValue(done);
+    });
+    connect(tournament_, &TournamentRunner::standingsChanged, this, &MainWindow::refreshStandings);
+    connect(tournament_, &TournamentRunner::gamePositionChanged, this, [this](const QString& fen, Move lastMove) {
+        if (ignoreMoves_) return;
+        Position p;
+        if (!p.setFen(fen.toStdString())) return;
+        if (animEnabled_ && !lastMove.isNull()) board_->animateMove(lastMove, p.stm == WHITE ? BLACK : WHITE);
+        board_->setPosition(p);
+        board_->setLastMove(lastMove);
+        board_->setCheckSquare(p.inCheck() ? p.king(p.stm) : -1);
+        turnLabel_->setText(p.stm == WHITE ? tr("White to move") : tr("Black to move"));
+        if (!lastMove.isNull()) beep(lastMove.isCapture() ? 1 : 0);
+        moveList_->refresh();
+        updateOpeningLabel(tournament_ ? tournament_->currentGame() : nullptr);
+        if (engineStats_) {
+            if (Game* tg = (tournament_ ? tournament_->currentGame() : nullptr))
+                engineStats_->setPosition(p, tg->currentPly());
+            else
+                engineStats_->setPosition(p, -1);
+        }
+    });
+    connect(tournament_, &TournamentRunner::engineSearchStarted, this, [this](int side, const QString& name, const QString& fen) {
+        Position p;
+        const bool fenOk = p.setFen(fen.toStdString());
+        if (fenOk) analysis_->setBoardPosition(p);
+        if (Game* tg = (tournament_ ? tournament_->currentGame() : nullptr)) {
+            updateAnalysisCastling(tg, tg->currentPly());
+            if (fenOk && engineStats_) engineStats_->setPosition(p, tg->currentPly());
+        } else if (fenOk && engineStats_) {
+            engineStats_->setPosition(p, -1);
+        }
+        analysis_->beginSession(tr("%1 · %2 to move").arg(name, side == WHITE ? tr("White") : tr("Black")), 1);
+    });
+    connect(tournament_, &TournamentRunner::engineThinking, this, [this](int side, const QString&, const arena::EngineInfo& info) {
+        updateEvalFromInfo(side, info);
+        // The panel always shows the score from White's point of view, so the number
+        // does not flip sign every time the other engine takes over the search.
+        EngineInfo view = info;
+        if (side == BLACK) {
+            if (view.hasMate) view.mate = -view.mate;
+            else view.scoreCp = -view.scoreCp;
+        }
+        analysis_->addInfo(view);
+    });
+    connect(tournament_, &TournamentRunner::gameFinished, this, [this](int, const QString&, const QString&) {
+        moveList_->setGame(game_);
+        analysis_->endSession();
+    });
+    connect(tournament_, &TournamentRunner::gameClocks, this, [this](qint64 w, qint64 b) {
+        updateClocks(WHITE, w);
+        updateClocks(BLACK, b);
+        whiteClock_->setActive(w < b);
+        blackClock_->setActive(b <= w);
+    });
+    connect(tournament_, &TournamentRunner::finished, this, [this]() {
+        setStatusText(tr("Tournament finished."));
+        tournamentProgress_->setValue(tournamentProgress_->maximum());
+        moveList_->setGame(game_);
+        moveList_->refresh();
+    });
+
+    // live board follows the tournament game via a light poll timer
+    auto* poll = new QTimer(tournament_);
+    poll->setInterval(120);
+    connect(poll, &QTimer::timeout, this, [this]() {
+        if (!tournament_) return;
+        // The runner owns the game; mirror it when available through signals
+    });
+    poll->start();
+
+    standings_->setRowCount(0);
+    tournament_->start();
+    setStatusText(tr("Tournament running…"));
+    moveList_->refresh();
+}
+
+void MainWindow::stopTournament() {
+    if (tournament_ && tournament_->running()) {
+        tournament_->stop();
+        tournament_ = nullptr;
+        moveList_->setGame(game_);
+        moveList_->refresh();
+        setStatusText(tr("Tournament stopped."));
+        return;
+    }
+    if (tournament_) {
+        tournament_ = nullptr;
+        moveList_->setGame(game_);
+        moveList_->refresh();
+    }
+    // The toolbar/menu "Stop" button is often used to stop an engine-vs-engine
+    // match as well, not only a tournament.
+    if (gameInProgress_ && (!whiteHuman_ || !blackHuman_)) {
+        stopEngineMatch();
+        return;
+    }
+    setStatusText(tr("Nothing to stop."));
+}
+
+void MainWindow::refreshStandings() {
+    if (!tournament_) return;
+    const auto& rows = tournament_->standings();
+    standings_->setRowCount(rows.size());
+    for (int i = 0; i < rows.size(); ++i) {
+        const Standing& s = rows[i];
+        auto* name = new QTableWidgetItem(s.name);
+        name->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        standings_->setItem(i, 0, name);
+        auto centred = [](int v) {
+            auto* item = new QTableWidgetItem(QString::number(v));
+            item->setTextAlignment(Qt::AlignCenter);
+            return item;
+        };
+        standings_->setItem(i, 1, centred(s.games));
+        standings_->setItem(i, 2, centred(s.wins));
+        standings_->setItem(i, 3, centred(s.draws));
+        standings_->setItem(i, 4, centred(s.losses));
+    }
+}
+
+void MainWindow::demoPosition() {
+    game_->newGame();
+    const char* moves = "e4 e5 Nf3 d6 d4 Bg4 dxe5 Bxf3 Qxf3 dxe5 Bc4 Nf6 Qb3 Qe7 Nc3 c6 Bg5";
+    GameTags tags = game_->tags();
+    tags.white = "Morphy";
+    tags.black = "Duke of Brunswick";
+    tags.event = "Paris Opera, 1858";
+    tags.date = "1858.11.02";
+    game_->setTags(tags);
+    for (const QString& m : QString(moves).split(' ')) game_->playSan(m);
+    whiteHuman_ = true;
+    blackHuman_ = true;
+    gameInProgress_ = true;
+    game_->setMode(GameMode::HumanVsHuman);
+    boardFromGame();
+    setInteractiveForTurn();
+    board_->setThemeId("marble");
+    setStatusText(tr("Morphy � Duke of Brunswick, Paris Opera 1858"));
+}
+
+} // namespace arena
+
+// ------------------------------------------------------------------ self test
+namespace arena {
+
+static void selftestLog(const QString& line) {
+    QFile f("selftest.log");
+    if (f.open(QIODevice::Append | QIODevice::Text)) f.write((line + QChar(10)).toUtf8());
+}
+
+void MainWindow::selfTest() {
+    selftestLog("=== selftest start");
+    setStatusText("SELFTEST starting");
+    ensureBundledEngine();
+    const QString id = registry_->engines().isEmpty() ? QString() : registry_->engines().front().id;
+    if (id.isEmpty()) { qWarning("selftest: no engine"); QApplication::quit(); return; }
+    TimeControl tc;
+    tc.enabled = true;
+    tc.baseMs = 30000;
+    tc.incMs = 100;
+    startGame(QString(), true, id, false, tc, QString());
+
+    auto click = [this](int sq) {
+        const QPoint c = board_->squareRect(sq).center();
+        QMouseEvent press(QEvent::MouseButtonPress, c, board_->mapToGlobal(c), Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(board_, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, c, board_->mapToGlobal(c), Qt::LeftButton,
+                            Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(board_, &release);
+    };
+
+    selftestLog("game started");
+    QTimer::singleShot(400, this, [click]() {
+        click(makeSquare(4, 1)); // e2
+        click(makeSquare(4, 3)); // e4
+        selftestLog("clicks sent");
+    });
+
+    QTimer::singleShot(3000, this, [this, id, click]() {
+        selftestLog(QString("ply after human+engine = %1").arg(game_->ply()));
+        selftestLog("fen = " + game_->fen());
+        selftestLog("san = " + game_->movetextSan());
+        // flip + theme + analysis smoke test
+        board_->setFlipped(true);
+        board_->setThemeId("walnut");
+        selftestLog("toggling analysis on");
+        analyseAction_->setChecked(true);
+        selftestLog("inner timer armed");
+        QTimer::singleShot(2500, this, [this, id, click]() {
+            selftestLog("inner timer fired");
+            selftestLog(QString("board size %1x%2 a1=%3,%4,%5,%6").arg(board_->width()).arg(board_->height()).arg(board_->squareRect(makeSquare(0,0)).x()).arg(board_->squareRect(makeSquare(0,0)).y()).arg(board_->squareRect(makeSquare(0,0)).width()).arg(board_->squareRect(makeSquare(0,0)).height()));
+            board_->grab().save("board.png");
+            selftestLog(QString("analysis mode=%1 rows=%2").arg(analysisMode_).arg(analysis_->rowCount()));
+            analyseAction_->setChecked(false);
+            QString* dummy = nullptr;
+            Q_UNUSED(dummy);
+            // promotion test
+            game_->setFen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+            whiteHuman_ = true;
+            blackHuman_ = false;
+            gameInProgress_ = true;
+            board_->setInteractive(true);
+            board_->setHumanSide(WHITE);
+            game_->setMode(GameMode::HumanVsHuman);
+            QTimer::singleShot(200, this, [this, click]() {
+                click(makeSquare(0, 6));
+                click(makeSquare(0, 7));
+                QTimer::singleShot(150, this, [this, click]() {
+                    click(makeSquare(0, 7));
+                    selftestLog("promo fen = " + game_->fen());
+                });
+            });
+            QTimer::singleShot(900, this, [this]() {
+                QString err;
+                const bool pgnOk = game_->loadPgn(QString::fromLatin1("[Event \"t\"]\n\n1. e4 e5 2. Nf3 Nc6 1-0"), &err);
+                selftestLog(QString("pgn load ok=%1 ply=%2 result=%3 err=%4").arg(pgnOk).arg(game_->ply()).arg(game_->resultString(), err));
+                boardFromGame();
+            });
+            QTimer::singleShot(1600, this, [this]() {
+                QFile f("selftest.pgn");
+                if (f.open(QIODevice::WriteOnly)) f.write(game_->pgn().toUtf8());
+                selftestLog(QString("DONE ply=%1 result=%2").arg(game_->ply()).arg(game_->resultString()));
+                const QPixmap pm = grab();
+                pm.save("selftest.png");
+                QApplication::quit();
+            });
+        });
+    });
+
+    QTimer::singleShot(60000, this, []() {
+        qWarning("selftest: timeout");
+        QApplication::quit();
+    });
+}
+
+} // namespace arena
+
+namespace arena {
+
+void MainWindow::autoPlay(int moves) {
+    selftestLog("=== autoplay start");
+    ensureBundledEngine();
+    const QString id = registry_->engines().isEmpty() ? QString() : registry_->engines().front().id;
+    if (id.isEmpty()) { QApplication::quit(); return; }
+    TimeControl tc;
+    tc.enabled = true;
+    tc.baseMs = 6000;
+    tc.incMs = 60;
+    startGame(id, false, id, false, tc, QString());
+    connect(game_, &Game::gameEnded, this, [this, moves](GameResult r, const QString& reason) {
+        selftestLog(QString("autoplay game over ply=%1 result=%2 reason=%3")
+                        .arg(game_->ply()).arg(game_->resultString(), reason));
+        QFile f("autoplay.pgn");
+        if (f.open(QIODevice::WriteOnly)) f.write(game_->pgn().toUtf8());
+        QTimer::singleShot(200, this, []() { QApplication::quit(); });
+        Q_UNUSED(moves);
+    });
+    QTimer::singleShot(120000, this, [this]() {
+        selftestLog(QString("autoplay timeout ply=%1").arg(game_->ply()));
+        QFile f("autoplay.pgn");
+        if (f.open(QIODevice::WriteOnly)) f.write(game_->pgn().toUtf8());
+        QApplication::quit();
+    });
+}
+
+} // namespace arena

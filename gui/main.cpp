@@ -1,0 +1,114 @@
+#include "mainwindow.h"
+#include "../core/chess.h"
+#include "../engine/eval.h"
+#include "engineregistry.h"
+#include "piecepainter.h"
+#include "tournament.h"
+
+#include <QApplication>
+#include <QFile>
+#include <QFontDatabase>
+#include <QStyleFactory>
+#include <QPixmap>
+#include <QTextStream>
+#include <QTimer>
+
+static void tourLog(const QString& line) {
+    QFile f("tourtest.log");
+    if (f.open(QIODevice::Append | QIODevice::Text)) f.write((line + QChar(10)).toUtf8());
+}
+
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    QApplication::setApplicationName("ArenaGUI");
+    QApplication::setApplicationDisplayName("ArenaGUI");
+    QApplication::setOrganizationName("ArenaGUI");
+    QApplication::setApplicationVersion("2.0");
+    QApplication::setStyle(QStyleFactory::create("Fusion"));
+    QApplication::setWindowIcon(arena::pieceIcon(arena::KING, arena::WHITE));
+
+    qRegisterMetaType<arena::Move>("arena::Move");
+    qRegisterMetaType<arena::GameResult>("arena::GameResult");
+
+    arena::zob::init();
+    arena::eval::init();
+
+    arena::MainWindow window;
+    window.show();
+
+    if (app.arguments().contains("--autoplay")) {
+        window.resize(1100, 800);
+        QTimer::singleShot(100, &window, [&window]() { window.autoPlay(200); });
+        return app.exec();
+    }
+
+    if (app.arguments().contains("--tourtest")) {
+        auto* reg = new arena::EngineRegistry(&app);
+        reg->load();
+        reg->ensureDefaults();
+        const QString first = reg->engines().isEmpty() ? QString() : reg->engines().front().id;
+        if (first.isEmpty()) {
+            tourLog("no engine");
+            return 0;
+        }
+        arena::EngineProfile copy = *reg->find(first);
+        copy.id.clear();
+        copy.name = "ArenaEngine B";
+        const QString second = reg->add(copy);
+
+        arena::TournamentConfig cfg;
+        cfg.engineIds << first << second;
+        cfg.format = arena::TournamentFormat::Gauntlet;
+        cfg.cycles = 1;
+        cfg.swapColors = true;
+        cfg.tc.enabled = true;
+        cfg.tc.baseMs = 8000;
+        cfg.tc.incMs = 50;
+        cfg.resignCp = 300;
+        cfg.resignMoves = 4;
+        cfg.drawCp = 60;
+        cfg.drawMoves = 8;
+        cfg.maxMoves = 40;
+        cfg.pgnFile = "tourtest.pgn";
+        tourLog(QString("start total builds "));
+
+        auto* runner = new arena::TournamentRunner(cfg, reg, &app);
+        QObject::connect(runner, &arena::TournamentRunner::gameFinished, &app,
+                         [](int n, const QString& pgn, const QString& summary) {
+                             tourLog(QString("GAME %1 %2").arg(n).arg(summary));
+                             tourLog(pgn.section('\n', 0, 6));
+                         });
+        QObject::connect(runner, &arena::TournamentRunner::finished, &app, [runner, &app]() {
+            for (const auto& s : runner->standings())
+                tourLog(QString("STANDING %1 games=%2 w=%3 d=%4 l=%5 pct=%6")
+                            .arg(s.name).arg(s.games).arg(s.wins).arg(s.draws).arg(s.losses)
+                            .arg(s.percent(), 0, 'f', 1));
+            tourLog("FINISHED");
+            QTimer::singleShot(200, &app, []() { QApplication::quit(); });
+        });
+        QTimer::singleShot(240000, &app, []() { tourLog("TIMEOUT"); QApplication::quit(); });
+        QTimer::singleShot(50, runner, [runner]() { runner->start(); });
+        return app.exec();
+    }
+
+    if (app.arguments().contains("--selftest")) {
+        window.resize(1280, 860);
+        QTimer::singleShot(100, &window, [&window]() { window.selfTest(); });
+        return app.exec();
+    }
+
+    if (app.arguments().contains("--screenshot")) {
+        QString out = "screenshot.png";
+        const int idx = app.arguments().indexOf("--screenshot");
+        if (idx >= 0 && idx + 1 < app.arguments().size()) out = app.arguments()[idx + 1];
+        window.resize(1440, 940);
+        window.demoPosition();
+        QTimer::singleShot(1500, &window, [&window, out]() {
+            const QPixmap pm = window.grab();
+            pm.save(out);
+            QApplication::quit();
+        });
+    }
+    return app.exec();
+}
