@@ -162,9 +162,25 @@ bool BoardView::canMovePiece(int sq) const {
 }
 
 void BoardView::tryMove(int from, int to) {
-    if (from < 0 || to < 0 || from == to) return;
+    if (from < 0 || to < 0) return;
+    if (from == to) return;
     const int p = pos_.pieceAt(from);
+    // Chess960: dragging the king onto its own rook means castling.
+    if (typeOf(p) == KING && pos_.chess960) {
+        MoveList candidates; candidates.reserve(256); pos_.genMoves(candidates);
+        for (Move m : candidates) {
+            if (!m.isCastle() || m.from() != from || !pos_.isLegal(m)) continue;
+            const int sideIdx = (fileOf(m.to()) == 6) ? 1 : 0;
+            if (to == m.to() || to == pos_.castleRook[colorOf(p)][sideIdx]) { emit moveRequested(m); return; }
+        }
+    }
     if (typeOf(p) != PAWN) {
+        // In Chess960 also allow king-onto-rook gesture even if matched above only by to;
+        // for non-castle moves, emit as usual.
+        if (pos_.chess960) {
+            // If dropping king on own rook in standard way failed to match, still try castle lookup
+            // (handled above). Otherwise normal move.
+        }
         emit moveRequested(Move::make(from, to));
         return;
     }
@@ -274,10 +290,11 @@ void BoardView::drawHighlights(QPainter& p) {
         p.setPen(Qt::NoPen);
     }
     if (showLegal_ && selected_ >= 0) {
-        for (Move m : legalForSelected_) {
-            const QRect r = squareRect(m.to());
-            const bool occupied = pos_.pieceAt(m.to()) != 0 || m.flags() == MF_EP;
-            if (occupied) {
+        auto drawTarget = [&](int sq) {
+            const QRect r = squareRect(sq);
+            const bool occupied = pos_.pieceAt(sq) != 0 || sq == pos_.ep; // ep target visual
+            // Also treat en-passant target specially if needed, but sq comes from moves
+            if (occupied && !(pos_.chess960 && selected_ >= 0 && typeOf(pos_.pieceAt(selected_)) == KING && pos_.pieceAt(sq) != 0 && colorOf(pos_.pieceAt(sq)) == colorOf(pos_.pieceAt(selected_)) && typeOf(pos_.pieceAt(sq)) == ROOK)) {
                 p.setBrush(Qt::NoBrush);
                 p.setPen(QPen(theme.legalDot, squareSize_ * 0.09));
                 p.drawEllipse(QRectF(r).adjusted(r.width() * 0.07, r.height() * 0.07, -r.width() * 0.07, -r.height() * 0.07));
@@ -286,6 +303,23 @@ void BoardView::drawHighlights(QPainter& p) {
                 p.setBrush(theme.legalDot);
                 const qreal d = squareSize_ * 0.26;
                 p.drawEllipse(QRectF(r.center().x() - d / 2, r.center().y() - d / 2, d, d));
+            }
+        };
+        for (Move m : legalForSelected_) {
+            if (m.flags() == MF_EP) {
+                const QRect r = squareRect(m.to());
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(theme.legalDot, squareSize_ * 0.09));
+                p.drawEllipse(QRectF(r).adjusted(r.width() * 0.07, r.height() * 0.07, -r.width() * 0.07, -r.height() * 0.07));
+                p.setPen(Qt::NoPen);
+            } else {
+                drawTarget(m.to());
+            }
+            // Chess960: also show the rook square as a castling target (king-onto-rook).
+            if (m.isCastle() && pos_.chess960) {
+                const int sideIdx = (fileOf(m.to()) == 6) ? 1 : 0;
+                const int rSq = pos_.castleRook[pos_.stm][sideIdx];
+                if (rSq >= 0 && rSq != m.to()) drawTarget(rSq);
             }
         }
     }
@@ -469,7 +503,13 @@ void BoardView::mousePressEvent(QMouseEvent* e) {
 
     if (selected_ >= 0 && sq != selected_) {
         bool isLegalTarget = false;
-        for (Move m : legalForSelected_) if (m.to() == sq) { isLegalTarget = true; break; }
+        for (Move m : legalForSelected_) {
+            if (m.to() == sq) { isLegalTarget = true; break; }
+            if (m.isCastle() && pos_.chess960) {
+                const int sideIdx = (fileOf(m.to()) == 6) ? 1 : 0;
+                if (pos_.castleRook[pos_.stm][sideIdx] == sq) { isLegalTarget = true; break; }
+            }
+        }
         if (isLegalTarget) {
             const int from = selected_;
             selected_ = -1;
@@ -544,7 +584,13 @@ void BoardView::mouseReleaseEvent(QMouseEvent* e) {
     dragFrom_ = -1;
     if (onBoard(target) && target != from) {
         bool legalTarget = false;
-        for (Move m : legalForSelected_) if (m.to() == target) { legalTarget = true; break; }
+        for (Move m : legalForSelected_) {
+            if (m.to() == target) { legalTarget = true; break; }
+            if (m.isCastle() && pos_.chess960) {
+                const int sideIdx = (fileOf(m.to()) == 6) ? 1 : 0;
+                if (pos_.castleRook[pos_.stm][sideIdx] == target) { legalTarget = true; break; }
+            }
+        }
         if (legalTarget) {
             selected_ = -1;
             legalForSelected_.clear();
