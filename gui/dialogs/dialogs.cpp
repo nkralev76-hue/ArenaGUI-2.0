@@ -28,6 +28,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTableWidget>
@@ -653,6 +654,28 @@ NewGameDialog::NewGameDialog(EngineRegistry* registry, QWidget* parent)
     form->addRow(tr("White odds"), whiteOdds_);
     form->addRow(tr("Black odds"), blackOdds_);
 
+    chess960_ = new QCheckBox(tr("Chess960 (Fischer Random)"), this);
+    chess960Index_ = new QSpinBox(this);
+    chess960Index_->setRange(0, 959);
+    chess960Index_->setValue(518);
+    chess960Index_->setEnabled(false);
+    auto* rnd960 = new QPushButton(tr("Random"), this);
+    rnd960->setEnabled(false);
+    auto* row960 = new QHBoxLayout();
+    row960->addWidget(chess960Index_);
+    row960->addWidget(rnd960);
+    form->addRow(chess960_, row960);
+    connect(chess960_, &QCheckBox::toggled, this, [this, rnd960](bool on) {
+        chess960Index_->setEnabled(on);
+        rnd960->setEnabled(on);
+        fen_->setEnabled(!on);
+        whiteOdds_->setEnabled(!on);
+        blackOdds_->setEnabled(!on);
+    });
+    connect(rnd960, &QPushButton::clicked, this, [this]() {
+        chess960Index_->setValue(int(QRandomGenerator::global()->bounded(960)));
+    });
+
     fen_ = new QLineEdit(this);
     fen_->setPlaceholderText(tr("Leave empty for the standard start position"));
     form->addRow(tr("Start FEN"), fen_);
@@ -678,6 +701,10 @@ void NewGameDialog::syncEnabled() {
     useClock_->setEnabled(anyEngine);
     minutes_->setEnabled(anyEngine && useClock_->isChecked());
     increment_->setEnabled(anyEngine && useClock_->isChecked());
+    const bool c960 = chess960_ && chess960_->isChecked();
+    if (fen_) fen_->setEnabled(!c960);
+    if (whiteOdds_) whiteOdds_->setEnabled(!c960);
+    if (blackOdds_) blackOdds_->setEnabled(!c960);
 }
 
 QString NewGameDialog::whiteEngineId() const { return whiteEngine_->currentData().toString(); }
@@ -693,7 +720,9 @@ TimeControl NewGameDialog::timeControl() const {
     return tc;
 }
 
-QString NewGameDialog::startFen() const { return applyOdds(fen_->text().trimmed()); }
+QString NewGameDialog::startFen() const { if (isChess960()) return QString(); return applyOdds(fen_->text().trimmed()); }
+bool NewGameDialog::isChess960() const { return chess960_ && chess960_->isChecked(); }
+int NewGameDialog::chess960Index() const { return chess960Index_ ? chess960Index_->value() : 518; }
 
 namespace {
 // Material odds, as in Arena: the chosen side starts without one piece.

@@ -14,9 +14,14 @@ Game::Game(QObject* parent) : QObject(parent) {
     tags_.date = QDate::currentDate().toString("yyyy.MM.dd");
 }
 
-void Game::newGame(const QString& startFen, const GameTags& tags) {
+void Game::newGame(const QString& startFen, const GameTags& tags, int chess960Index) {
     stopClock();
-    pos_.setFen(startFen.isEmpty() ? std::string("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1") : startFen.toStdString());
+    chess960StartIndex_ = chess960Index;
+    if (chess960Index >= 0) {
+        pos_.setChess960StartPos(chess960Index);
+    } else {
+        pos_.setFen(startFen.isEmpty() ? std::string("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1") : startFen.toStdString());
+    }
     startPos_ = pos_;
     startFen_ = QString::fromStdString(pos_.fen());
     moves_.clear();

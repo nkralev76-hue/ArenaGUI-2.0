@@ -1019,11 +1019,11 @@ void MainWindow::newGameDialog() {
     NewGameDialog dlg(registry_, this);
     if (dlg.exec() != QDialog::Accepted) return;
     startGame(dlg.whiteEngineId(), dlg.whiteIsHuman(), dlg.blackEngineId(), dlg.blackIsHuman(),
-              dlg.timeControl(), dlg.startFen());
+              dlg.timeControl(), dlg.startFen(), dlg.isChess960() ? dlg.chess960Index() : -1);
 }
 
 void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QString& blackId, bool blackHuman,
-                           const TimeControl& tc, const QString& fen, bool analyseMode) {
+                           const TimeControl& tc, const QString& fen, int chess960Index, bool analyseMode) {
     stopAll();
     stopAnalysisSearch();
     const bool engineGame = !whiteHuman && !blackHuman;
@@ -1044,7 +1044,9 @@ void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QStrin
     tags.black = blackHuman ? tr("Human") : engineNameFor(blackId);
     tags.event = tr("ArenaGUI casual game");
     QString err;
-    if (!fen.isEmpty()) {
+    if (chess960Index >= 0) {
+        game_->newGame(QString(), tags, chess960Index);
+    } else if (!fen.isEmpty()) {
         if (!game_->setFen(fen, &err)) { QMessageBox::warning(this, tr("Invalid FEN"), err); return; }
         game_->newGame(fen, tags);
     } else {

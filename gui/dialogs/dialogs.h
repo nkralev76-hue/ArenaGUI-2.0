@@ -111,6 +111,8 @@ public:
     bool blackIsHuman() const;
     TimeControl timeControl() const;
     QString startFen() const;
+    bool isChess960() const;
+    int chess960Index() const;
 
 private:
     void syncEnabled();
@@ -125,6 +127,8 @@ private:
     QCheckBox* useClock_;
     QComboBox* whiteOdds_;
     QComboBox* blackOdds_;
+    QCheckBox* chess960_ = nullptr;
+    QSpinBox* chess960Index_ = nullptr;
     QLineEdit* fen_;
 };
 

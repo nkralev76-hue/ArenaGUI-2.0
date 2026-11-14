@@ -52,8 +52,9 @@ private:
     void saveSettings();
     void setPanelVisible(QWidget* w, bool on);
 
-    void newGameDialog();    void startGame(const QString& whiteId, bool whiteHuman, const QString& blackId, bool blackHuman,
-                   const TimeControl& tc, const QString& fen, const bool analyseMode = false);
+    void newGameDialog();
+    void startGame(const QString& whiteId, bool whiteHuman, const QString& blackId, bool blackHuman,
+                   const TimeControl& tc, const QString& fen, int chess960Index = -1, bool analyseMode = false);
     void endControlEngines();
     void stopAll();
     void stopEngineMatch();

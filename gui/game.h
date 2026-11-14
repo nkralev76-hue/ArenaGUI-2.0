@@ -36,7 +36,7 @@ class Game : public QObject {
 public:
     explicit Game(QObject* parent = nullptr);
 
-    void newGame(const QString& startFen = QString(), const GameTags& tags = GameTags());
+    void newGame(const QString& startFen = QString(), const GameTags& tags = GameTags(), int chess960Index = -1);
     void setTimeControl(const TimeControl& tc);
     const TimeControl& timeControl() const { return tc_; }
     void setMode(GameMode m) { mode_ = m; }
@@ -108,6 +108,7 @@ private:
     Position pos_;
     Position startPos_;
     QString startFen_;
+    int chess960StartIndex_ = -1;
     QVector<Move> moves_;
     QStringList sans_;
     QVector<qint64> wClockAfter_;
