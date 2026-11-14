@@ -29,6 +29,8 @@ tournaments, human vs. engine play, and full analysis support.
   list for combo options, free text for string options); values are stored per
   engine and sent at handshake (unsupported options are never sent)
 - Per-side engine selection, analysis engine with 1–6 MultiPV lines and PV arrows
+- Global Syzygy tablebases path (*Engine → Syzygy tablebases path…*), applied
+  automatically to engines that support `SyzygyPath`
 - Robust process handling: handshake timeout, crash detection, stall watchdog,
   graceful shutdown
 - Built-in `ArenaEngine 2.0` registered automatically (UCI, hash tables, MultiPV,

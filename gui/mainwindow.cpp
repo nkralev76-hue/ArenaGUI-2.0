@@ -479,6 +479,22 @@ void MainWindow::buildMenus() {
     clearBookAct_ = engineMenu->addAction(tr("Clear opening book"));
     clearBookAct_->setEnabled(false);
     connect(clearBookAct_, &QAction::triggered, this, &MainWindow::clearPgnBook);
+    engineMenu->addSeparator();
+    auto* tbAct = engineMenu->addAction(tr("Syzygy tablebases path…"));
+    connect(tbAct, &QAction::triggered, this, [this]() {
+        QSettings st("ArenaGUI", "ArenaGUI");
+        const QString cur = st.value("syzygyPath").toString();
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Choose Syzygy tablebases folder"), cur);
+        if (dir.isEmpty()) return;
+        st.setValue("syzygyPath", dir);
+        setStatusText(tr("Syzygy tablebases path set: %1").arg(QDir::toNativeSeparators(dir)));
+    });
+    auto* tbClearAct = engineMenu->addAction(tr("Clear Syzygy tablebases path"));
+    connect(tbClearAct, &QAction::triggered, this, [this]() {
+        QSettings st("ArenaGUI", "ArenaGUI");
+        st.remove("syzygyPath");
+        setStatusText(tr("Syzygy tablebases path cleared."));
+    });
 
     auto* viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu_ = viewMenu;

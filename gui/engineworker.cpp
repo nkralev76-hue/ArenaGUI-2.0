@@ -1,10 +1,11 @@
 #include "engineworker.h"
 #include "../core/chess.h"
 
-#include <QFileInfo>
-#include <QDir>
-#include <QRegularExpression>
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSettings>
 
 namespace arena {
 
@@ -210,6 +211,12 @@ void EngineWorker::handleLine(const QString& line) {
             for (auto it = profile_.options.constBegin(); it != profile_.options.constEnd(); ++it) {
                 if (!supportsOption(it.key())) continue;   // never send options the engine lacks
                 setOption(it.key(), it.value());
+            }
+            // Global Syzygy tablebases path (applies when the engine supports it and
+            // the profile has not set its own path).
+            if (supportsOption("SyzygyPath") && !profile_.options.contains("SyzygyPath")) {
+                const QString tb = QSettings("ArenaGUI", "ArenaGUI").value("syzygyPath").toString().trimmed();
+                if (!tb.isEmpty()) setOption("SyzygyPath", tb);
             }
             if (profile_.ownBook) setOption("OwnBook", true);
             sendUciNewGame();
