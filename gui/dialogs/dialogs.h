@@ -35,6 +35,7 @@ private:
     void testEngine();
     void readEngineOptions();
     void fillOptionRows();
+    void fitRowToEditor(int row);
     EngineProfile profileFromForm() const;
     QMap<QString, QVariant> collectOptionValues() const;
     int currentRow() const;

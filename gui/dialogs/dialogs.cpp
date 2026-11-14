@@ -39,7 +39,7 @@ namespace arena {
 EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* parent)
     : QDialog(parent), registry_(registry) {
     setWindowTitle(tr("Engine Manager"));
-    resize(820, 560);
+    resize(840, 700);
 
     auto* root = new QHBoxLayout(this);
     auto* left = new QVBoxLayout();
@@ -78,7 +78,7 @@ EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* pare
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(400);
     log_->setFont(QFont("Consolas", 9));
-    log_->setMinimumHeight(120);
+    log_->setMinimumHeight(90);
 
     form->addRow(tr("Name"), name_);
     form->addRow(tr("Executable"), pathRow);
@@ -94,10 +94,14 @@ EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* pare
     options_ = new QTableWidget(0, 2, optBox);
     options_->setHorizontalHeaderLabels({tr("Option"), tr("Value")});
     options_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    options_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    options_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    options_->setColumnWidth(1, 220);
     options_->verticalHeader()->setVisible(false);
+    options_->verticalHeader()->setMinimumSectionSize(34);
+    options_->verticalHeader()->setDefaultSectionSize(34);
+    options_->setShowGrid(false);
     options_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    options_->setMinimumHeight(150);
+    options_->setMinimumHeight(210);
     auto* optRow = new QHBoxLayout();
     auto* readOptsBtn = new QPushButton(tr("Read from engine"), optBox);
     optStatus_ = new QLabel(tr("Read the engine's option list, then edit the values you need."), optBox);
@@ -244,6 +248,7 @@ void EngineManagerDialog::fillOptionRows() {
             le->setText(cur.isValid() ? cur.toString() : opt.def);
             options_->setCellWidget(row, 1, le);
         }
+        fitRowToEditor(row);
     }
     // Values saved for options this engine no longer lists stay editable.
     for (auto it = saved.constBegin(); it != saved.constEnd(); ++it) {
@@ -259,7 +264,18 @@ void EngineManagerDialog::fillOptionRows() {
         auto* le = new QLineEdit(options_);
         le->setText(it.value().toString());
         options_->setCellWidget(row, 1, le);
+        fitRowToEditor(row);
     }
+}
+
+// The active theme pads and borders every input widget, so a row must be tall
+// enough for the editor placed inside it; otherwise values appear clipped.
+void EngineManagerDialog::fitRowToEditor(int row) {
+    QWidget* cell = options_->cellWidget(row, 1);
+    if (!cell) return;
+    const int h = qMax(30, cell->sizeHint().height() + 6);
+    options_->setRowHeight(row, h);
+    cell->setFixedHeight(h - 4);
 }
 
 void EngineManagerDialog::readEngineOptions() {
