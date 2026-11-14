@@ -51,6 +51,8 @@ public:
     int nagAt(int ply) const { return (ply >= 0 && ply < nags_.size()) ? nags_[ply] : 0; }
     void setNag(int ply, int nag);
     static QString nagString(int nag);
+    QString commentAt(int ply) const { return (ply >= 0 && ply < comments_.size()) ? comments_[ply] : QString(); }
+    void setComment(int ply, const QString& comment);
     Move moveAt(int i) const { return (i >= 0 && i < moves_.size()) ? moves_[i] : Move(); }
 
     bool play(Move m);
@@ -117,6 +119,7 @@ private:
     QVector<qint64> wClockAfter_;
     QVector<qint64> bClockAfter_;
     QVector<int> nags_; // per move, 0 = none; 1=!,2=?,3=!!,4=??,5=!?,6=?!
+    QVector<QString> comments_; // per move, PGN comment text (after move)
     int currentPly_ = 0;
     GameResult result_ = GameResult::InProgress;
     QString endReason_;

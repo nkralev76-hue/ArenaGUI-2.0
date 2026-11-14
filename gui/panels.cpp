@@ -5,6 +5,7 @@
 #include <QPainter>
 #include <QHeaderView>
 #include <QMenu>
+#include <QInputDialog>
 #include <QVBoxLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -153,6 +154,19 @@ MoveListWidget::MoveListWidget(QWidget* parent) : QTableWidget(parent) {
         menu.addSeparator();
         QAction* clear = menu.addAction(tr("Clear annotation"));
         connect(clear, &QAction::triggered, this, [this, ply]() { game_->setNag(ply - 1, 0); refresh(); });
+        menu.addSeparator();
+        QAction* editCmt = menu.addAction(tr("Edit comment..."));
+        connect(editCmt, &QAction::triggered, this, [this, ply]() {
+            bool ok = false;
+            const QString cur = game_->commentAt(ply - 1);
+            const QString txt = QInputDialog::getMultiLineText(this, tr("Move comment"), tr("Comment:"), cur, &ok);
+            if (ok) { game_->setComment(ply - 1, txt.trimmed()); refresh(); }
+        });
+        const QString curCmt = game_->commentAt(ply - 1);
+        if (!curCmt.isEmpty()) {
+            QAction* clearCmt = menu.addAction(tr("Clear comment"));
+            connect(clearCmt, &QAction::triggered, this, [this, ply]() { game_->setComment(ply - 1, QString()); refresh(); });
+        }
         menu.exec(viewport()->mapToGlobal(pos));
     });
 }
@@ -180,6 +194,8 @@ void MoveListWidget::refresh() {
         auto* item = new QTableWidgetItem(game_->sanAt(i) + Game::nagString(game_->nagAt(i)));
         item->setTextAlignment(Qt::AlignCenter);
         item->setData(Qt::UserRole, i + 1);
+        const QString cmt = game_->commentAt(i);
+        if (!cmt.isEmpty()) item->setToolTip(cmt);
         const bool current = game_->currentPly() == i + 1;
         if (current) {
             item->setBackground(QColor(224, 169, 74, 70));

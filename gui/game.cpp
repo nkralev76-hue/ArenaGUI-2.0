@@ -33,6 +33,12 @@ void Game::setNag(int ply, int nag) {
     emit positionChanged();
 }
 
+void Game::setComment(int ply, const QString& comment) {
+    if (ply < 0 || ply >= comments_.size()) return;
+    comments_[ply] = comment;
+    emit positionChanged();
+}
+
 void Game::newGame(const QString& startFen, const GameTags& tags, int chess960Index) {
     stopClock();
     chess960StartIndex_ = chess960Index;
@@ -48,6 +54,7 @@ void Game::newGame(const QString& startFen, const GameTags& tags, int chess960In
     wClockAfter_.clear();
     bClockAfter_.clear();
     nags_.clear();
+    comments_.clear();
     currentPly_ = 0;
     result_ = GameResult::InProgress;
     endReason_.clear();
@@ -113,6 +120,7 @@ bool Game::play(Move m) {
     moves_.push_back(m);
     sans_.push_back(san);
     nags_.push_back(0);
+    comments_.push_back(QString());
     currentPly_ = moves_.size();
 
     if (tc_.enabled) {
@@ -224,6 +232,7 @@ void Game::undo() {
         wClockAfter_.pop_back();
         bClockAfter_.pop_back();
         nags_.pop_back();
+        comments_.pop_back();
         currentPly_ = moves_.size();
         emit positionChanged();
         if (tc_.enabled) startClock(pos_.stm);
@@ -235,6 +244,7 @@ void Game::undo() {
     wClockAfter_.pop_back();
     bClockAfter_.pop_back();
     nags_.pop_back();
+    comments_.pop_back();
     rebuildTo(moves_.size());
     emit positionChanged();
     if (tc_.enabled && !finished()) startClock(pos_.stm);
@@ -278,6 +288,7 @@ bool Game::setFen(const QString& fen, QString* error) {
     wClockAfter_.clear();
     bClockAfter_.clear();
     nags_.clear();
+    comments_.clear();
     currentPly_ = 0;
     result_ = GameResult::InProgress;
     endReason_.clear();
@@ -343,6 +354,11 @@ QString Game::pgn() const {
         QString token;
         if (i % 2 == 0) token = QString::number(i / 2 + 1) + ". " + san;
         else token = san;
+        if (i < comments_.size() && !comments_[i].isEmpty()) {
+            QString c = comments_[i];
+            c.replace('}', ')');
+            token += " {" + c + "}";
+        }
         if (lineLen + token.size() > 78) { body += '\n'; lineLen = 0; }
         else if (lineLen) { body += ' '; ++lineLen; }
         body += token;
@@ -383,8 +399,37 @@ bool Game::loadPgn(const QString& text, QString* error) {
     }
     int bodyStart = text.lastIndexOf(']');
     QString body = bodyStart >= 0 ? text.mid(bodyStart + 1) : text;
-    body.remove(QRegularExpression(R"(\{[^\}]*\})"));
-    body.remove(QRegularExpression(R"(;[^\n]*)"));
+    QStringList pgnComments;
+    // Extract { } comments as placeholders so they can be attached to moves.
+    {
+        QRegularExpression cmtRe(R"(\{([^\}]*)\})");
+        QString out; int last = 0;
+        auto it = cmtRe.globalMatch(body);
+        while (it.hasNext()) {
+            auto m = it.next();
+            out += body.mid(last, m.capturedStart() - last);
+            out += QString(" __CMT%1__ ").arg(pgnComments.size());
+            pgnComments << m.captured(1).trimmed();
+            last = m.capturedEnd();
+        }
+        out += body.mid(last);
+        body = out;
+    }
+    // Convert ; line comments to placeholders.
+    {
+        QRegularExpression lcRe(R"(;([^\n\r]*))");
+        QString out; int last = 0;
+        auto it = lcRe.globalMatch(body);
+        while (it.hasNext()) {
+            auto m = it.next();
+            out += body.mid(last, m.capturedStart() - last);
+            out += QString(" __CMT%1__ ").arg(pgnComments.size());
+            pgnComments << m.captured(1).trimmed();
+            last = m.capturedEnd();
+        }
+        out += body.mid(last);
+        body = out;
+    }
     body.replace(QRegularExpression(R"(\([^)]*\))"), " ");
     body.replace(QRegularExpression(R"(\d+\.(\.\.)?)"), " ");
     body.replace(QRegularExpression(R"((1-0|0-1|1/2-1/2|\*))"), " ");
@@ -415,6 +460,14 @@ bool Game::loadPgn(const QString& text, QString* error) {
         return s;
     };
     for (const QString& token : tokens) {
+        if (token.startsWith("__CMT") && token.endsWith("__")) {
+            bool okIdx = false;
+            int idx = token.mid(5, token.size() - 7).toInt(&okIdx);
+            if (okIdx && idx >= 0 && idx < pgnComments.size() && !moves_.isEmpty()) {
+                setComment(moves_.size() - 1, pgnComments[idx]);
+            }
+            continue;
+        }
         if (token.startsWith('$')) {
             int tn = nagFromToken(token);
             if (tn && !moves_.isEmpty()) setNag(moves_.size() - 1, tn);
@@ -443,6 +496,7 @@ void Game::clearHistoryKeepPosition() {
     wClockAfter_.clear();
     bClockAfter_.clear();
     nags_.clear();
+    comments_.clear();
     currentPly_ = 0;
 }
 
