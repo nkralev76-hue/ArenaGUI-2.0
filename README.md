@@ -48,7 +48,7 @@ tournaments, human vs. engine play, and full analysis support.
 
 **Look & feel**
 - Six board themes, three UI styles, piece-size control, animated moves
-- Coordinate and legal-move toggles, persistent geometry, docks and settings
+- Coordinate, legal-move and blindfold toggles, persistent geometry, docks and settings
 
 ## Keyboard shortcuts
 

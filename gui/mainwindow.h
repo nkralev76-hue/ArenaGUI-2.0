@@ -159,6 +159,7 @@ private:
     QAction* coordsAction_ = nullptr;
     QAction* legalAction_ = nullptr;
     QAction* animAction_ = nullptr;
+    QAction* blindfoldAction_ = nullptr;
     QAction* evalGraphAct_ = nullptr;
     QAction* capturedAct_ = nullptr;
     QAction* statsAct_ = nullptr;
@@ -178,6 +179,7 @@ private:
     int uiMode_ = 0;
     bool showCoords_ = true;
     bool showLegal_ = true;
+    bool blindfold_ = false;
     int pieceScale_ = 100;
     PgnBook pgnBook_;
     PgnBook tournamentBook_; // book chosen inside the tournament dialog

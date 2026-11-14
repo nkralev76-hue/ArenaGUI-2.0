@@ -38,6 +38,8 @@ public:
     void setShowCoordinates(bool on);
     void setShowLegalMoves(bool on);
     void setShowLastMove(bool on);
+    void setBlindfold(bool on);
+    bool blindfold() const { return blindfold_; }
     void setPieceSetScale(qreal s);
     void setBoardOpacity(qreal o);
 
@@ -97,6 +99,7 @@ private:
     bool showCoords_ = true;
     bool showLegal_ = true;
     bool showLastMove_ = true;
+    bool blindfold_ = false;
     int humanSide_ = -1;
     qreal pieceScale_ = 1.0;
     qreal boardOpacity_ = 1.0;

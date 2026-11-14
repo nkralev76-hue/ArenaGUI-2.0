@@ -322,6 +322,7 @@ void MainWindow::buildActions() {
         dlg.setShowCoords(showCoords_);
         dlg.setShowLegal(showLegal_);
         dlg.setAnimate(animEnabled_);
+        dlg.setBlindfold(blindfold_);
         dlg.setPieceScale(pieceScale_);
         if (dlg.exec() != QDialog::Accepted) {
             setCustomPieceSetDir(customPieceDir_); // drop any folder previewed in the dialog
@@ -338,6 +339,8 @@ void MainWindow::buildActions() {
         coordsAction_->setChecked(dlg.showCoords());
         legalAction_->setChecked(dlg.showLegal());
         animAction_->setChecked(dlg.animate());
+        if (blindfoldAction_) blindfoldAction_->setChecked(dlg.blindfold());
+        else { blindfold_ = dlg.blindfold(); board_->setBlindfold(blindfold_); }
         pieceScale_ = dlg.pieceScale();
         board_->setPieceSetScale(pieceScale_ / 100.0);
         saveSettings();
@@ -354,6 +357,15 @@ void MainWindow::buildActions() {
         saveSettings();
     });
     coordsAction_ = coordsAct;
+    auto* blindfoldAct = new QAction(tr("&Blindfold mode (hide pieces)"), this);
+    blindfoldAct->setCheckable(true);
+    blindfoldAct->setChecked(false);
+    connect(blindfoldAct, &QAction::toggled, this, [this](bool on) {
+        blindfold_ = on;
+        board_->setBlindfold(on);
+        saveSettings();
+    });
+    blindfoldAction_ = blindfoldAct;
     auto* legalAct = new QAction(tr("Show &legal moves"), this);
     legalAct->setCheckable(true);
     legalAct->setChecked(true);
@@ -427,6 +439,7 @@ void MainWindow::buildActions() {
     setProperty("copyPgnAct", QVariant::fromValue(copyPgnAct));
     setProperty("pasteFenAct", QVariant::fromValue(pasteFenAct));
     setProperty("coordsAct", QVariant::fromValue(coordsAct));
+    setProperty("blindfoldAct", QVariant::fromValue(blindfoldAct));
     setProperty("legalAct", QVariant::fromValue(legalAct));
     setProperty("animAct", QVariant::fromValue(animAct));
     setProperty("soundAct", QVariant::fromValue(soundAct));
@@ -470,6 +483,7 @@ void MainWindow::buildMenus() {
     auto* viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu_ = viewMenu;
     viewMenu->addAction(property("coordsAct").value<QAction*>());
+    viewMenu->addAction(property("blindfoldAct").value<QAction*>());
     viewMenu->addAction(property("legalAct").value<QAction*>());
     viewMenu->addAction(property("animAct").value<QAction*>());
     viewMenu->addAction(property("soundAct").value<QAction*>());
@@ -709,15 +723,18 @@ void MainWindow::loadSettings() {
     showLegal_ = settings_.value("showLegal", true).toBool();
     animEnabled_ = settings_.value("animate", true).toBool();
     soundEnabled_ = settings_.value("sound", true).toBool();
+    blindfold_ = settings_.value("blindfold", false).toBool();
     pieceScale_ = settings_.value("pieceScale", 100).toInt();
     board_->setShowCoordinates(showCoords_);
     board_->setShowLegalMoves(showLegal_);
     board_->setPieceSetScale(pieceScale_ / 100.0);
     board_->setPieceSetId(pieceSetId_);
+    board_->setBlindfold(blindfold_);
     coordsAction_->setChecked(showCoords_);
     legalAction_->setChecked(showLegal_);
     animAction_->setChecked(animEnabled_);
     soundAction_->setChecked(soundEnabled_);
+    if (blindfoldAction_) blindfoldAction_->setChecked(blindfold_);
     multiPv_ = settings_.value("multiPv", 3).toInt();
     minutesBox_->setValue(settings_.value("minutes", 5).toInt());
     incrementBox_->setValue(settings_.value("increment", 3).toInt());
@@ -763,6 +780,7 @@ void MainWindow::saveSettings() {
     settings_.setValue("showLegal", showLegal_);
     settings_.setValue("animate", animEnabled_);
     settings_.setValue("sound", soundEnabled_);
+    settings_.setValue("blindfold", blindfold_);
     if (evalGraphAct_) settings_.setValue("showEvalGraph", evalGraphAct_->isChecked());
     if (capturedAct_) settings_.setValue("showCaptured", capturedAct_->isChecked());
     if (statsAct_) settings_.setValue("showStats", statsAct_->isChecked());

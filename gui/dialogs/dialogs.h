@@ -70,6 +70,7 @@ public:
     bool showCoords() const;
     bool showLegal() const;
     bool animate() const;
+    bool blindfold() const;
     int pieceScale() const;
 
     void setBoardThemeId(const QString& id);
@@ -79,6 +80,7 @@ public:
     void setShowCoords(bool on);
     void setShowLegal(bool on);
     void setAnimate(bool on);
+    void setBlindfold(bool on);
     void setPieceScale(int v);
 
 private:
@@ -95,6 +97,7 @@ private:
     QCheckBox* coords_;
     QCheckBox* legal_;
     QCheckBox* animate_;
+    QCheckBox* blindfold_;
     QSpinBox* scale_;
 };
 

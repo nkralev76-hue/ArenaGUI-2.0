@@ -446,12 +446,14 @@ ThemeDialog::ThemeDialog(QWidget* parent) : QDialog(parent) {
     coords_ = new QCheckBox(tr("Show coordinates"), uiPage);
     legal_ = new QCheckBox(tr("Show legal move dots"), uiPage);
     animate_ = new QCheckBox(tr("Animate moves"), uiPage);
+    blindfold_ = new QCheckBox(tr("Blindfold mode (hide pieces)"), uiPage);
     scale_ = new QSpinBox(uiPage);
     scale_->setRange(60, 115);
     scale_->setSuffix(" %");
     coords_->setChecked(true);
     legal_->setChecked(true);
     animate_->setChecked(true);
+    blindfold_->setChecked(false);
     scale_->setValue(100);
     auto* piecesRow = new QWidget(uiPage);
     auto* piecesLay = new QHBoxLayout(piecesRow);
@@ -478,6 +480,7 @@ ThemeDialog::ThemeDialog(QWidget* parent) : QDialog(parent) {
     uiForm->addRow(QString(), coords_);
     uiForm->addRow(QString(), legal_);
     uiForm->addRow(QString(), animate_);
+    uiForm->addRow(QString(), blindfold_);
     uiForm->addRow(tr("Piece size"), scale_);
     tabs->addTab(uiPage, tr("Interface"));
     root->addWidget(tabs, 1);
@@ -594,7 +597,9 @@ void ThemeDialog::setUiStyle(int idx) { if (uiStyle_) { const int m = std::max(0
 void ThemeDialog::setShowCoords(bool on) { if (coords_) coords_->setChecked(on); }
 void ThemeDialog::setShowLegal(bool on) { if (legal_) legal_->setChecked(on); }
 void ThemeDialog::setAnimate(bool on) { if (animate_) animate_->setChecked(on); }
+void ThemeDialog::setBlindfold(bool on) { if (blindfold_) blindfold_->setChecked(on); }
 void ThemeDialog::setPieceScale(int v) { if (scale_) scale_->setValue(v); }
+bool ThemeDialog::blindfold() const { return blindfold_ && blindfold_->isChecked(); }
 
 // ---------------------------------------------------------------- new game
 NewGameDialog::NewGameDialog(EngineRegistry* registry, QWidget* parent)

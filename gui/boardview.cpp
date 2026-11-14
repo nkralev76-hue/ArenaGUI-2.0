@@ -75,6 +75,7 @@ void BoardView::setHumanSide(int color) {
 void BoardView::setShowCoordinates(bool on) { showCoords_ = on; update(); }
 void BoardView::setShowLegalMoves(bool on) { showLegal_ = on; update(); }
 void BoardView::setShowLastMove(bool on) { showLastMove_ = on; update(); }
+void BoardView::setBlindfold(bool on) { if (blindfold_ == on) return; blindfold_ = on; update(); }
 void BoardView::setPieceSetScale(qreal s) { pieceScale_ = std::clamp<double>(s, 0.6, 1.15); pieceCache_.clear(); update(); }
 void BoardView::setBoardOpacity(qreal o) { boardOpacity_ = std::clamp<double>(o, 0.35, 1.0); update(); }
 
@@ -321,6 +322,7 @@ static inline void blitPiece(QPainter& p, const QPixmap& img, const QPointF& cen
 }
 
 void BoardView::drawPieces(QPainter& p) {
+    if (blindfold_) return;
     const int movingSq = animFrom_ >= 0 ? animTo_ : -1;
     for (int sq = 0; sq < 128; ++sq) {
         if (!onBoard(sq)) continue;
@@ -414,6 +416,7 @@ void BoardView::drawCoordinates(QPainter& p) {
 }
 
 void BoardView::drawPromotion(QPainter& p) {
+    if (blindfold_) return;   // pieces are hidden in blindfold; picker would be meaningless
     const bool white = pos_.stm == WHITE;
     const int x = squareRect(promoTo_).x();
     const int y = squareRect(promoTo_).y();
