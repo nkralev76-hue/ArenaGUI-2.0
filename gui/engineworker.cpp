@@ -177,12 +177,27 @@ void EngineWorker::onFinished(int exitCode, QProcess::ExitStatus status) {
 
 void EngineWorker::handleLine(const QString& line) {
     if (line.startsWith("option name ")) {
-        // Remember what the engine advertises so we only send options it knows.
-        QString name = line.mid(12);
-        const int typeAt = name.indexOf(" type ");
-        if (typeAt > 0) name = name.left(typeAt);
-        name = name.trimmed();
-        if (!name.isEmpty()) uciOptionNames_.insert(name);
+        // Remember what the engine advertises so we only send options it knows,
+        // and keep type/ranges so the engine manager can show a real editor.
+        UciOption opt;
+        QString rest = line.mid(12);
+        const int typeAt = rest.indexOf(" type ");
+        opt.name = (typeAt > 0 ? rest.left(typeAt) : rest).trimmed();
+        rest = typeAt > 0 ? rest.mid(typeAt) : QString();   // keep "type ..." for the loop
+        const QStringList words = rest.split(' ', Qt::SkipEmptyParts);
+        for (int i = 0; i < words.size(); ++i) {
+            const QString& w = words[i];
+            auto next = [&]() -> QString { return (i + 1 < words.size()) ? words[++i] : QString(); };
+            if (w == "type") opt.type = next();
+            else if (w == "default") opt.def = next();
+            else if (w == "min") opt.min = next().toInt();
+            else if (w == "max") opt.max = next().toInt();
+            else if (w == "var") opt.vars << next();
+        }
+        if (!opt.name.isEmpty()) {
+            uciOptionNames_.insert(opt.name);
+            uciOptions_.push_back(opt);
+        }
         return;
     }
     if (line == "uciok") {
@@ -192,8 +207,10 @@ void EngineWorker::handleLine(const QString& line) {
             if (profile_.hashMb > 0) setOption("Hash", profile_.hashMb);
             if (profile_.skill < 20) setOption("Skill Level", profile_.skill);
             if (mpv_ > 1) setOption("MultiPV", mpv_);
-            for (auto it = profile_.options.constBegin(); it != profile_.options.constEnd(); ++it)
+            for (auto it = profile_.options.constBegin(); it != profile_.options.constEnd(); ++it) {
+                if (!supportsOption(it.key())) continue;   // never send options the engine lacks
                 setOption(it.key(), it.value());
+            }
             if (profile_.ownBook) setOption("OwnBook", true);
             sendUciNewGame();
             send("isready");

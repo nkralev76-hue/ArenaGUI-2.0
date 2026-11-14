@@ -89,8 +89,28 @@ EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* pare
     form->addRow(tr("Skill level"), skill_);
     form->addRow(QString(), ownBook_);
 
+    auto* optBox = new QGroupBox(tr("Engine options (UCI)"), this);
+    auto* optLay = new QVBoxLayout(optBox);
+    options_ = new QTableWidget(0, 2, optBox);
+    options_->setHorizontalHeaderLabels({tr("Option"), tr("Value")});
+    options_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    options_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    options_->verticalHeader()->setVisible(false);
+    options_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    options_->setMinimumHeight(150);
+    auto* optRow = new QHBoxLayout();
+    auto* readOptsBtn = new QPushButton(tr("Read from engine"), optBox);
+    optStatus_ = new QLabel(tr("Read the engine's option list, then edit the values you need."), optBox);
+    optStatus_->setWordWrap(true);
+    optStatus_->setStyleSheet("color:#8b99ab;font-size:11px;");
+    optRow->addWidget(readOptsBtn);
+    optRow->addWidget(optStatus_, 1);
+    optLay->addWidget(options_, 1);
+    optLay->addLayout(optRow);
+
     auto* right = new QVBoxLayout();
     right->addLayout(form);
+    right->addWidget(optBox, 1);
     auto* saveBtn = new QPushButton(tr("Save changes"), this);
     auto* testBtn = new QPushButton(tr("Test UCI handshake"), this);
     auto* closeBtn = new QPushButton(tr("Close"), this);
@@ -109,6 +129,7 @@ EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* pare
     connect(browseBtn, &QPushButton::clicked, this, &EngineManagerDialog::browse);
     connect(saveBtn, &QPushButton::clicked, this, &EngineManagerDialog::saveCurrent);
     connect(testBtn, &QPushButton::clicked, this, &EngineManagerDialog::testEngine);
+    connect(readOptsBtn, &QPushButton::clicked, this, &EngineManagerDialog::readEngineOptions);
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
     connect(list_, &QListWidget::currentRowChanged, this, [this](int row) { loadIntoForm(row); });
     connect(registry_, &EngineRegistry::changed, this, &EngineManagerDialog::reload);
@@ -144,20 +165,152 @@ void EngineManagerDialog::loadIntoForm(int row) {
     threads_->setValue(p->threads);
     skill_->setValue(p->skill);
     ownBook_->setChecked(p->ownBook);
+    fillOptionRows();
+}
+
+EngineProfile EngineManagerDialog::profileFromForm() const {
+    EngineProfile p;
+    if (const EngineProfile* saved = registry_->find(currentId_)) p = *saved;
+    p.name = name_->text().trimmed();
+    p.path = path_->text().trimmed();
+    p.args = args_->text();
+    p.workingDir = workDir_->text();
+    p.hashMb = hash_->value();
+    p.threads = threads_->value();
+    p.skill = skill_->value();
+    p.ownBook = ownBook_->isChecked();
+    p.options = collectOptionValues();
+    return p;
+}
+
+QMap<QString, QVariant> EngineManagerDialog::collectOptionValues() const {
+    QMap<QString, QVariant> out;
+    if (!options_) return out;
+    for (int row = 0; row < options_->rowCount(); ++row) {
+        auto* nameItem = options_->item(row, 0);
+        if (!nameItem) continue;
+        const QString name = nameItem->text();
+        QWidget* w = options_->cellWidget(row, 1);
+        if (auto* sp = qobject_cast<QSpinBox*>(w)) {
+            out.insert(name, sp->value());
+        } else if (auto* cb = qobject_cast<QComboBox*>(w)) {
+            const QString v = cb->currentText();
+            if (v == "true" || v == "false") out.insert(name, QVariant(v == "true"));
+            else if (!v.isEmpty()) out.insert(name, v);
+        } else if (auto* le = qobject_cast<QLineEdit*>(w)) {
+            if (!le->text().isEmpty()) out.insert(name, le->text());
+        }
+    }
+    return out;
+}
+
+void EngineManagerDialog::fillOptionRows() {
+    if (!options_) return;
+    options_->setRowCount(0);
+    const EngineProfile* prof = registry_->find(currentId_);
+    const QMap<QString, QVariant> saved = prof ? prof->options : QMap<QString, QVariant>();
+    for (const UciOption& opt : optionDefs_) {
+        const int row = options_->rowCount();
+        options_->insertRow(row);
+        auto* nameItem = new QTableWidgetItem(opt.name);
+        nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
+        nameItem->setToolTip(tr("type: %1").arg(opt.type));
+        options_->setItem(row, 0, nameItem);
+
+        const QVariant cur = saved.contains(opt.name) ? saved.value(opt.name)
+                                                      : QVariant(opt.def);
+        if (opt.type == QLatin1String("spin")) {
+            auto* sp = new QSpinBox(options_);
+            const int hi = opt.max > opt.min ? opt.max : opt.min + 1000000;
+            sp->setRange(opt.min, hi);
+            sp->setValue(cur.isValid() && !cur.toString().isEmpty() ? cur.toInt() : opt.def.toInt());
+            options_->setCellWidget(row, 1, sp);
+        } else if (opt.type == QLatin1String("check")) {
+            auto* cb = new QComboBox(options_);
+            cb->addItems({"true", "false"});
+            const QString v = cur.isValid() && !cur.toString().isEmpty() ? cur.toString()
+                                                                         : (opt.def.isEmpty() ? "true" : opt.def);
+            cb->setCurrentText(v == "false" ? "false" : "true");
+            options_->setCellWidget(row, 1, cb);
+        } else if (opt.type == QLatin1String("combo")) {
+            auto* cb = new QComboBox(options_);
+            cb->addItems(opt.vars);
+            const QString v = cur.isValid() ? cur.toString() : opt.def;
+            if (!v.isEmpty() && !opt.vars.contains(v)) cb->addItem(v);
+            if (!v.isEmpty()) cb->setCurrentText(v);
+            options_->setCellWidget(row, 1, cb);
+        } else {
+            auto* le = new QLineEdit(options_);
+            le->setText(cur.isValid() ? cur.toString() : opt.def);
+            options_->setCellWidget(row, 1, le);
+        }
+    }
+    // Values saved for options this engine no longer lists stay editable.
+    for (auto it = saved.constBegin(); it != saved.constEnd(); ++it) {
+        bool known = false;
+        for (const UciOption& o : optionDefs_)
+            if (o.name == it.key()) { known = true; break; }
+        if (known) continue;
+        const int row = options_->rowCount();
+        options_->insertRow(row);
+        auto* nameItem = new QTableWidgetItem(it.key());
+        nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
+        options_->setItem(row, 0, nameItem);
+        auto* le = new QLineEdit(options_);
+        le->setText(it.value().toString());
+        options_->setCellWidget(row, 1, le);
+    }
+}
+
+void EngineManagerDialog::readEngineOptions() {
+    const EngineProfile probeProfile = profileFromForm();
+    if (probeProfile.path.isEmpty()) {
+        optStatus_->setText(tr("Choose an executable first."));
+        return;
+    }
+    if (optionProbe_) { optionProbe_->killProcess(); optionProbe_->deleteLater(); optionProbe_ = nullptr; }
+    optStatus_->setText(tr("Reading UCI options…"));
+    auto* w = new EngineWorker(probeProfile, this);
+    w->setLogging(false);
+    optionProbe_ = w;
+    connect(w, &EngineWorker::ready, this, [this, w]() {
+        // These have dedicated fields above, so they are not duplicated here.
+        const QStringList dedicated = {QStringLiteral("Threads"), QStringLiteral("Hash"),
+                                       QStringLiteral("Skill Level"), QStringLiteral("OwnBook")};
+        optionDefs_.clear();
+        for (const UciOption& o : w->advertisedOptions()) {
+            if (o.isButton() || dedicated.contains(o.name)) continue;
+            optionDefs_.push_back(o);
+        }
+        fillOptionRows();
+        optStatus_->setText(optionDefs_.isEmpty()
+                                ? tr("This engine reports no additional options.")
+                                : tr("%1 options read from the engine.").arg(optionDefs_.size()));
+        optionProbe_ = nullptr;   // the shutdown notice must not overwrite this status
+        w->quitGracefully();
+    });
+    connect(w, &EngineWorker::engineDied, this, [this, w](const QString& reason) {
+        if (optionProbe_ == w) {
+            optStatus_->setText(reason);
+            optionProbe_ = nullptr;
+        }
+        w->deleteLater();
+    });
+    QString err;
+    if (!w->start(&err)) {
+        optStatus_->setText(err.isEmpty() ? tr("Engine failed to start.") : err);
+        w->deleteLater();
+        optionProbe_ = nullptr;
+    }
 }
 
 void EngineManagerDialog::saveCurrent() {
     EngineProfile* p = registry_->find(currentId_);
     if (!p) { addNew(); return; }
-    p->name = name_->text().trimmed();
-    p->path = path_->text().trimmed();
-    p->args = args_->text();
-    p->workingDir = workDir_->text();
-    p->hashMb = hash_->value();
-    p->threads = threads_->value();
-    p->skill = skill_->value();
-    p->ownBook = ownBook_->isChecked();
-    registry_->update(*p);
+    const QString id = p->id;
+    EngineProfile edited = profileFromForm();
+    edited.id = id;
+    registry_->update(edited);
     status_->setText(tr("Saved."));
 }
 

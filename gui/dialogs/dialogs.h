@@ -33,6 +33,10 @@ private:
     void removeCurrent();
     void browse();
     void testEngine();
+    void readEngineOptions();
+    void fillOptionRows();
+    EngineProfile profileFromForm() const;
+    QMap<QString, QVariant> collectOptionValues() const;
     int currentRow() const;
 
     EngineRegistry* registry_;
@@ -45,6 +49,10 @@ private:
     QSpinBox* threads_;
     QSpinBox* skill_;
     QCheckBox* ownBook_;
+    QTableWidget* options_;
+    QLabel* optStatus_;
+    QVector<UciOption> optionDefs_;
+    EngineWorker* optionProbe_ = nullptr;
     QPlainTextEdit* log_;
     QLabel* status_;
     QString currentId_;

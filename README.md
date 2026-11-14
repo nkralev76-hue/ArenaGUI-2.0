@@ -22,6 +22,10 @@ tournaments, human vs. engine play, and full analysis support.
 - UCI engine manager: add/remove engines, per-engine hash, threads, skill level,
   command-line arguments, working directory, own-book switch, live UCI handshake
   test, engine log
+- Full UCI option editor: reads the engine's advertised option list and offers a
+  typed editor per option (spin box with min/max, true/false for check options,
+  list for combo options, free text for string options); values are stored per
+  engine and sent at handshake (unsupported options are never sent)
 - Per-side engine selection, analysis engine with 1–6 MultiPV lines and PV arrows
 - Robust process handling: handshake timeout, crash detection, stall watchdog,
   graceful shutdown

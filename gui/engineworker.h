@@ -37,6 +37,16 @@ struct GoParams {
     QStringList searchMoves;
 };
 
+struct UciOption {
+    QString name;
+    QString type;           // check, spin, combo, button, string
+    QString def;
+    int min = 0;
+    int max = 0;
+    QStringList vars;
+    bool isButton() const { return type == QLatin1String("button"); }
+};
+
 struct EngineProfile {
     QString id;
     QString name;
@@ -68,6 +78,7 @@ public:
     const EngineProfile& profile() const { return profile_; }
     QString name() const { return profile_.name; }
     void setLogging(bool on) { logEnabled_ = on; }
+    const QVector<UciOption>& advertisedOptions() const { return uciOptions_; }
 
     void send(const QString& line);
     void setOption(const QString& name, const QVariant& value);
@@ -103,6 +114,7 @@ private:
     int mpv_ = 1;
     QString posCmd_;
     QSet<QString> uciOptionNames_;
+    QVector<UciOption> uciOptions_;
 };
 
 } // namespace arena
