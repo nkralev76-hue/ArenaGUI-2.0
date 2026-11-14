@@ -305,7 +305,9 @@ QString Game::pgn() const {
     if (!tags_.whiteElo.isEmpty()) out += QString("[WhiteElo \"%1\"]\n").arg(tags_.whiteElo);
     if (!tags_.blackElo.isEmpty()) out += QString("[BlackElo \"%1\"]\n").arg(tags_.blackElo);
     const Position startPos = startPos_;
-    if (startPos.fen() != "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+    if (startPos.chess960)
+        out += QString("[Variant \"Chess960\"]\n");
+    if (startPos.fen() != "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" || startPos.chess960)
         out += QString("[FEN \"%1\"]\n[SetUp \"1\"]\n").arg(startFen_);
     if (result_ != GameResult::InProgress) out += QString("[Termination \"%1\"]\n").arg(endReason_);
     out += QString("[Result \"%1\"]\n\n").arg(resultString());
@@ -332,6 +334,7 @@ bool Game::loadPgn(const QString& text, QString* error) {
     QRegularExpression tagRe("\\[([A-Za-z0-9_]+)\\s+\"([^\"]*)\"\\]");
     auto it = tagRe.globalMatch(text);
     QString fen;
+    QString variant;
     while (it.hasNext()) {
         auto m = it.next();
         const QString key = m.captured(1), value = m.captured(2);
@@ -342,6 +345,7 @@ bool Game::loadPgn(const QString& text, QString* error) {
         else if (key == "Round") tags.round = value;
         else if (key == "Date") tags.date = value;
         else if (key == "FEN") fen = value;
+        else if (key == "Variant") variant = value;
         else if (key == "WhiteElo") tags.whiteElo = value;
         else if (key == "BlackElo") tags.blackElo = value;
     }
@@ -364,6 +368,12 @@ bool Game::loadPgn(const QString& text, QString* error) {
     QStringList tokens = body.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
     if (fen.isEmpty()) fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     newGame(fen, tags);
+    if (variant.compare("Chess960", Qt::CaseInsensitive) == 0 ||
+        variant.compare("Fischerandom", Qt::CaseInsensitive) == 0) {
+        // Ensure Chess960 mode is active even if the FEN alone did not trigger it.
+        pos_.chess960 = true;
+        startPos_.chess960 = true;
+    }
     setTimeControl(TimeControl{});
     for (const QString& token : tokens) {
         if (!playSan(token)) {
