@@ -278,6 +278,31 @@ void Game::abortGame(const QString& reason) {
     finish(GameResult::Draw, reason);
 }
 
+
+void Game::goToNode(MoveNode* node) {
+    if (finished()) {
+        rebuildToNode(node ? node : root_.get());
+        emit positionChanged();
+        return;
+    }
+    stopClock();
+    rebuildToNode(node ? node : root_.get());
+    emit positionChanged();
+    if (!finished() && tc_.enabled) startClock(pos_.stm);
+}
+
+void Game::setNag(MoveNode* node, int nag) {
+    if (!node || node == root_.get()) return;
+    node->nag = nag;
+    emit positionChanged();
+}
+
+void Game::setComment(MoveNode* node, const QString& comment) {
+    if (!node || node == root_.get()) return;
+    node->comment = comment;
+    emit positionChanged();
+}
+
 void Game::goToPly(int ply) {
     if (finished()) {
         if (ply <= 0) rebuildToNode(root_.get()); else rebuildToNode(nodeAtMainlinePly(ply));
@@ -434,9 +459,18 @@ QString Game::pgn() const {
             body += n->san + nagString(n->nag);
             if (!n->comment.isEmpty()) { QString c = n->comment; c.replace('}', ')'); body += " {" + c + "}"; }
             bool forceAfter = !n->comment.isEmpty();
-            if (n->children.size() > 1) {
-                for (size_t i = 1; i < n->children.size(); ++i) { body += " ("; emitSeq(n->children[i].get(), true); body += ")"; }
-                forceAfter = true;
+            // Emit alternative variations (siblings after this node in parent's child list).
+            if (n->parent) {
+                const auto& sibs = n->parent->children;
+                auto it = std::find_if(sibs.begin(), sibs.end(), [&](const std::unique_ptr<MoveNode>& p){ return p.get() == n; });
+                if (it != sibs.end()) {
+                    for (auto jt = it + 1; jt != sibs.end(); ++jt) {
+                        body += " (";
+                        emitSeq(jt->get(), true);
+                        body += ")";
+                        forceAfter = true;
+                    }
+                }
             }
             if (!n->children.empty()) { body += " "; n = n->children[0].get(); fn = forceAfter; } else n = nullptr;
         }

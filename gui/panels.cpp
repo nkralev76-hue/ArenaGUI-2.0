@@ -18,6 +18,8 @@
 #include <QPushButton>
 #include <QApplication>
 #include <QClipboard>
+#include <algorithm>
+#include <functional>
 
 namespace arena {
 
@@ -140,32 +142,61 @@ MoveListWidget::MoveListWidget(QWidget* parent) : QTableWidget(parent) {
         if (!game_) return;
         auto* it = itemAt(pos);
         if (!it) return;
-        const int ply = it->data(Qt::UserRole).toInt();
-        if (ply <= 0) return;
+        auto node = reinterpret_cast<MoveNode*>(it->data(Qt::UserRole).value<quintptr>());
+        if (!node || node == game_->rootNode()) return;
         QMenu menu(this);
         struct N { const char* label; int nag; };
         const N nags[] = {{"!  Good move ($1)",1},{"?  Mistake ($2)",2},{"!! Brilliant ($3)",3},{"?? Blunder ($4)",4},{"!? Interesting ($5)",5},{"?! Dubious ($6)",6}};
         for (const auto& n : nags) {
             QAction* a = menu.addAction(tr(n.label));
             a->setCheckable(true);
-            a->setChecked(game_->nagAt(ply - 1) == n.nag);
-            connect(a, &QAction::triggered, this, [this, ply, nag=n.nag]() { game_->setNag(ply - 1, nag); refresh(); });
+            a->setChecked(node->nag == n.nag);
+            connect(a, &QAction::triggered, this, [this, node, nag=n.nag]() { game_->setNag(node, nag); refresh(); });
         }
         menu.addSeparator();
         QAction* clear = menu.addAction(tr("Clear annotation"));
-        connect(clear, &QAction::triggered, this, [this, ply]() { game_->setNag(ply - 1, 0); refresh(); });
+        connect(clear, &QAction::triggered, this, [this, node]() { game_->setNag(node, 0); refresh(); });
         menu.addSeparator();
         QAction* editCmt = menu.addAction(tr("Edit comment..."));
-        connect(editCmt, &QAction::triggered, this, [this, ply]() {
+        connect(editCmt, &QAction::triggered, this, [this, node]() {
             bool ok = false;
-            const QString cur = game_->commentAt(ply - 1);
+            const QString cur = node->comment;
             const QString txt = QInputDialog::getMultiLineText(this, tr("Move comment"), tr("Comment:"), cur, &ok);
-            if (ok) { game_->setComment(ply - 1, txt.trimmed()); refresh(); }
+            if (ok) { game_->setComment(node, txt.trimmed()); refresh(); }
         });
-        const QString curCmt = game_->commentAt(ply - 1);
-        if (!curCmt.isEmpty()) {
+        if (!node->comment.isEmpty()) {
             QAction* clearCmt = menu.addAction(tr("Clear comment"));
-            connect(clearCmt, &QAction::triggered, this, [this, ply]() { game_->setComment(ply - 1, QString()); refresh(); });
+            connect(clearCmt, &QAction::triggered, this, [this, node]() { game_->setComment(node, QString()); refresh(); });
+        }
+        if (node->parent) {
+            const auto& sibs = node->parent->children;
+            auto itNode = std::find_if(sibs.begin(), sibs.end(), [&](const std::unique_ptr<MoveNode>& p){ return p.get() == node; });
+            if (itNode != sibs.end() && itNode != sibs.begin()) {
+                menu.addSeparator();
+                QAction* promote = menu.addAction(tr("Promote variation"));
+                connect(promote, &QAction::triggered, this, [this, node]() {
+                    if (!node || !node->parent) return;
+                    auto& sibs2 = node->parent->children;
+                    auto it2 = std::find_if(sibs2.begin(), sibs2.end(), [&](const std::unique_ptr<MoveNode>& p){ return p.get() == node; });
+                    if (it2 != sibs2.end() && it2 != sibs2.begin()) {
+                        std::rotate(sibs2.begin(), it2, it2 + 1);
+                        MoveNode* cur = game_->currentNode();
+                        game_->goToNode(cur);
+                        refresh();
+                    }
+                });
+                QAction* delVar = menu.addAction(tr("Delete variation"));
+                connect(delVar, &QAction::triggered, this, [this, node]() {
+                    if (!node || !node->parent) return;
+                    MoveNode* cur = game_->currentNode();
+                    for (MoveNode* t = cur; t; t = t->parent) { if (t == node) { cur = node->parent; break; } }
+                    auto& sibs2 = node->parent->children;
+                    auto it2 = std::find_if(sibs2.begin(), sibs2.end(), [&](const std::unique_ptr<MoveNode>& p){ return p.get() == node; });
+                    if (it2 != sibs2.end()) sibs2.erase(it2);
+                    game_->goToNode(cur);
+                    refresh();
+                });
+            }
         }
         menu.exec(viewport()->mapToGlobal(pos));
     });
@@ -176,33 +207,73 @@ void MoveListWidget::setGame(Game* game) {
     refresh();
 }
 
+QTableWidgetItem* MoveListWidget::makeMoveItem(MoveNode* node, bool variation) {
+    if (!node) return nullptr;
+    auto* item = new QTableWidgetItem(node->san + Game::nagString(node->nag));
+    item->setTextAlignment(Qt::AlignCenter);
+    item->setData(Qt::UserRole, QVariant::fromValue(reinterpret_cast<quintptr>(node)));
+    if (!node->comment.isEmpty()) item->setToolTip(node->comment);
+    if (game_ && game_->currentNode() == node) {
+        item->setBackground(QColor(224, 169, 74, 70));
+        item->setForeground(QColor("#ffe4b0"));
+    } else if (variation) {
+        item->setForeground(QColor("#9fb3c8"));
+    }
+    return item;
+}
+
 void MoveListWidget::refresh() {
     const int scroll = verticalScrollBar()->value();
     clearContents();
     setRowCount(0);
-    if (!game_) return;
-    const int plies = game_->ply();
-    setRowCount((plies + 1) / 2);
-    for (int i = 0; i < plies; ++i) {
-        const int row = i / 2;
-        if (i % 2 == 0) {
-            auto* num = new QTableWidgetItem(QString::number(row + 1) + ".");
-            num->setForeground(QColor("#7f8b9c"));
-            num->setTextAlignment(Qt::AlignCenter);
-            setItem(row, 0, num);
+    if (!game_ || !game_->rootNode()) return;
+
+    std::function<void(MoveNode*, bool)> renderSeq = [&](MoveNode* start, bool variation) {
+        MoveNode* n = start;
+        while (n) {
+            const int plyIdx = n->ply() - 1;
+            const bool whiteMove = (plyIdx % 2 == 0);
+            int row = -1; int col = whiteMove ? 1 : 2;
+            if (whiteMove) {
+                row = rowCount();
+                insertRow(row);
+                auto* num = new QTableWidgetItem(QString::number(plyIdx / 2 + 1) + ".");
+                num->setForeground(variation ? QColor("#6f8aa6") : QColor("#7f8b9c"));
+                num->setTextAlignment(Qt::AlignCenter);
+                setItem(row, 0, num);
+            } else {
+                if (rowCount() > 0) {
+                    int last = rowCount() - 1;
+                    if (item(last, 1) && !item(last, 2)) row = last;
+                }
+                if (row < 0) {
+                    row = rowCount();
+                    insertRow(row);
+                    auto* num = new QTableWidgetItem(QString::number(plyIdx / 2 + 1) + "...");
+                    num->setForeground(variation ? QColor("#6f8aa6") : QColor("#7f8b9c"));
+                    num->setTextAlignment(Qt::AlignCenter);
+                    setItem(row, 0, num);
+                }
+            }
+            setItem(row, col, makeMoveItem(n, variation));
+
+            if (n->parent) {
+                const auto& sibs = n->parent->children;
+                auto itN = std::find_if(sibs.begin(), sibs.end(), [&](const std::unique_ptr<MoveNode>& p){ return p.get() == n; });
+                if (itN != sibs.end()) {
+                    for (auto jt = itN + 1; jt != sibs.end(); ++jt) {
+                        renderSeq(jt->get(), true);
+                    }
+                }
+            }
+            n = n->children.empty() ? nullptr : n->children[0].get();
         }
-        auto* item = new QTableWidgetItem(game_->sanAt(i) + Game::nagString(game_->nagAt(i)));
-        item->setTextAlignment(Qt::AlignCenter);
-        item->setData(Qt::UserRole, i + 1);
-        const QString cmt = game_->commentAt(i);
-        if (!cmt.isEmpty()) item->setToolTip(cmt);
-        const bool current = game_->currentPly() == i + 1;
-        if (current) {
-            item->setBackground(QColor(224, 169, 74, 70));
-            item->setForeground(QColor("#ffe4b0"));
-        }
-        setItem(row, i % 2 + 1, item);
+    };
+
+    if (!game_->rootNode()->children.empty()) {
+        renderSeq(game_->rootNode()->children[0].get(), false);
     }
+
     if (autoScroll_ && rowCount() > 0) scrollToBottom();
     else verticalScrollBar()->setValue(scroll);
 }
@@ -211,9 +282,10 @@ void MoveListWidget::onClicked(int row, int col) {
     Q_UNUSED(row);
     auto* item = this->item(row, col);
     if (!item) return;
-    const int ply = item->data(Qt::UserRole).toInt();
-    if (ply > 0) emit plyActivated(ply);
+    auto node = reinterpret_cast<MoveNode*>(item->data(Qt::UserRole).value<quintptr>());
+    if (node) emit nodeActivated(node);
 }
+
 
 AnalysisPanel::AnalysisPanel(QWidget* parent) : QWidget(parent) {
     auto* lay = new QVBoxLayout(this);

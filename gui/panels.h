@@ -59,10 +59,11 @@ public:
     void refresh();
     void setAutoScroll(bool on) { autoScroll_ = on; }
 signals:
-    void plyActivated(int ply);
+    void nodeActivated(arena::MoveNode* node);
 
 private:
     void onClicked(int row, int col);
+    QTableWidgetItem* makeMoveItem(MoveNode* node, bool variation);
     Game* game_ = nullptr;
     bool autoScroll_ = true;
 };

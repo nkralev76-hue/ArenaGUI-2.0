@@ -628,8 +628,8 @@ void MainWindow::buildDocks() {
     moveList_->setGame(game_);
     moveDock->setWidget(moveList_);
     addDockWidget(Qt::RightDockWidgetArea, moveDock);
-    connect(moveList_, &MoveListWidget::plyActivated, this, [this](int ply) {
-        game_->goToPly(ply);
+    connect(moveList_, &MoveListWidget::nodeActivated, this, [this](MoveNode* node) {
+        if (node) game_->goToNode(node);
         boardFromGame();
         updateTurnIndicator();
     });

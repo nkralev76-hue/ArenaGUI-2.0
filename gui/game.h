@@ -166,10 +166,18 @@ public:
     void undo();
 
     void goToPly(int ply);
+    void goToNode(MoveNode* node);
 
     void goForward();
 
     void goBack();
+
+    MoveNode* rootNode() { return root_.get(); }
+    const MoveNode* rootNode() const { return root_.get(); }
+    MoveNode* currentNode() { return current_; }
+    const MoveNode* currentNode() const { return current_; }
+    void setNag(MoveNode* node, int nag);
+    void setComment(MoveNode* node, const QString& comment);
 
 
 
