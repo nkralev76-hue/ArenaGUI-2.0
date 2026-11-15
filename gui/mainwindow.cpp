@@ -1371,7 +1371,7 @@ bool MainWindow::tryBookMove() {
     const int ply = game_->ply();
     Move m = Move();
     QString bookLabel;
-    if (polyglotBook_.isLoaded()) {
+    if (polyglotBook_.isLoaded() && game_->ply() < pgnBookPlies_) {
         auto pm = polyglotBook_.findBestMoveForFen(game_->fen().toStdString());
         if (pm.has_value()) {
             std::string uci = pm->toUci();
