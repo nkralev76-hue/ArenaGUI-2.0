@@ -707,9 +707,18 @@ void MainWindow::buildDocks() {
     moveDock->setWidget(moveList_);
     addDockWidget(Qt::RightDockWidgetArea, moveDock);
     connect(moveList_, &MoveListWidget::nodeActivated, this, [this](MoveNode* node) {
-        if (node) game_->goToNode(node);
+        if (!node) return;
+        // Same as the toolbar navigation: a click in the history aborts the running
+        // search, otherwise a stale bestmove for the old position arrives later.
+        stopAllPondering();
+        if (whiteEngine_) whiteEngine_->stop();
+        if (blackEngine_) blackEngine_->stop();
+        pendingEngineSide_ = -1;
+        game_->goToNode(node);
         boardFromGame();
+        setInteractiveForTurn();
         updateTurnIndicator();
+        maybeStartEngine();
     });
 
     auto* analysisDock = new QDockWidget(tr("ANALYSIS"), this);
@@ -1160,6 +1169,14 @@ void MainWindow::onPositionChanged() {
     keepPonderOnce_ = false;
     if (ignoreMoves_) return;
     if (!keepPonder) stopAllPondering();
+    // Looking at an earlier position (or editing the tree) must cancel a running
+    // engine search: its bestmove belongs to another position and would otherwise
+    // be applied to the line on screen.
+    if (gameInProgress_ && !game_->finished() && game_->currentPly() != game_->ply() && pendingEngineSide_ != -1) {
+        if (whiteEngine_) whiteEngine_->stop();
+        if (blackEngine_) blackEngine_->stop();
+        pendingEngineSide_ = -1;
+    }
     boardFromGame();
     setInteractiveForTurn();
     updateTurnIndicator();
@@ -1188,6 +1205,7 @@ void MainWindow::goToFirstPly() {
     game_->goToPly(0);
     boardFromGame();
     updateTurnIndicator();
+    maybeStartEngine();
 }
 
 void MainWindow::goToPrevPly() {
@@ -1199,6 +1217,7 @@ void MainWindow::goToPrevPly() {
     game_->goBack();
     boardFromGame();
     updateTurnIndicator();
+    maybeStartEngine();
 }
 
 void MainWindow::goToNextPly() {
@@ -1210,6 +1229,7 @@ void MainWindow::goToNextPly() {
     game_->goForward();
     boardFromGame();
     updateTurnIndicator();
+    maybeStartEngine();
 }
 
 void MainWindow::goToLastPly() {
@@ -1221,6 +1241,7 @@ void MainWindow::goToLastPly() {
     game_->goToPly(game_->ply());
     boardFromGame();
     updateTurnIndicator();
+    maybeStartEngine();
 }
 
 // ------------------------------------------------------------------ game flow
@@ -1456,10 +1477,11 @@ bool MainWindow::tryBookMove() {
     if (game_->currentPly() != game_->ply()) return false;
     const int side = game_->position().stm;
     const int ply = game_->ply();
+    const QString fen = game_->fen();
     Move m = Move();
     QString bookLabel;
     if (polyglotBook_.isLoaded() && game_->ply() < pgnBookPlies_) {
-        auto pm = polyglotBook_.findBestMoveForFen(game_->fen().toStdString());
+        auto pm = polyglotBook_.findBestMoveForFen(fen.toStdString());
         if (pm.has_value()) {
             std::string uci = pm->toUci();
             Move cm = game_->position().parseUci(uci);
@@ -1473,11 +1495,19 @@ bool MainWindow::tryBookMove() {
     if (m.isNull()) return false;
 
     bookMovePending_ = true;
+    const int seq = ++bookSeq_;
     EngineWorker* mover = side == WHITE ? whiteEngine_ : blackEngine_;
     setStatusText(tr("%1 plays a move from %2").arg(mover ? mover->name() : tr("Engine"), bookLabel));
-    QTimer::singleShot(180, this, [this, m, ply]() {
+    QTimer::singleShot(180, this, [this, m, ply, fen, seq]() {
+        if (seq != bookSeq_) return;   // a new game started meanwhile
         bookMovePending_ = false;
-        if (!gameInProgress_ || game_->finished() || game_->ply() != ply) return;
+        if (!gameInProgress_ || game_->finished() || game_->ply() != ply || game_->fen() != fen) {
+            // The position changed before the book move was due, so it no longer
+            // applies. Play it anyway would corrupt the game; instead continue with a
+            // normal search. Without this the engine could stay idle forever.
+            maybeStartEngine();
+            return;
+        }
         if (!game_->play(m)) maybeStartEngine();
     });
     return true;
@@ -1570,7 +1600,6 @@ void MainWindow::handleEngineBestMove(int side, const QString& move, const QStri
     // Clear any stale pondering state for this side.
     if (side == WHITE) ponderingWhite_ = false; else ponderingBlack_ = false;
     pendingEngineSide_ = -1;
-    if (!game_->isAtTip()) game_->goToPly(game_->ply());
     if (move.isEmpty() || move == "(none)" || move == "0000") {
         if (side == WHITE) ponderMoveWhite_.clear(); else ponderMoveBlack_.clear();
         return;
@@ -1580,15 +1609,21 @@ void MainWindow::handleEngineBestMove(int side, const QString& move, const QStri
     else ponderMoveBlack_ = ponder.trimmed();
     qDebug() << "[engine] bestmove accepted from side" << side << "move" << move << "ponder" << ponder.trimmed();
     Move m = game_->position().parseUci(move.toStdString());
-    if (m.isNull() || !game_->play(m)) {
-        qDebug() << "[engine] failed to play bestmove" << move << "for side" << side << "- playing fallback";
+    if (m.isNull() || !game_->position().isLegal(m)) {
+        // The bestmove belongs to a position that no longer matches the board (for
+        // example the user rewound the history and continued on another line). Playing
+        // a random fallback move would corrupt the game, so drop it and search again.
+        qDebug() << "[engine] ignoring bestmove" << move << "for side" << side
+                 << "- not legal in the current position";
         if (side == WHITE) ponderMoveWhite_.clear(); else ponderMoveBlack_.clear();
-        MoveList list;
-        list.reserve(256);
-        game_->position().genMoves(list);
-        for (Move cand : list) {
-            if (game_->position().isLegal(cand) && game_->play(cand)) return;
-        }
+        if (gameInProgress_ && !game_->finished() && game_->currentPly() == game_->ply())
+            QTimer::singleShot(0, this, [this]() { maybeStartEngine(); });
+        return;
+    }
+    if (!game_->play(m)) {
+        qDebug() << "[engine] failed to play bestmove" << move << "for side" << side;
+        if (side == WHITE) ponderMoveWhite_.clear(); else ponderMoveBlack_.clear();
+        return;
     }
 }
 
@@ -1742,8 +1777,11 @@ void MainWindow::playEngineMove() {
         setStatusText(tr("Start or load a game to play an engine move."));
         return;
     }
-    if (!game_->isAtTip()) {
-        setStatusText(tr("Go to the latest position to play a move."));
+    // Playing from an earlier position is allowed: the new move becomes the main line
+    // and the old continuation is kept as a variation.
+    const int stm = game_->position().stm;
+    if (pendingEngineSide_ == stm) {
+        setStatusText(tr("The engine is already thinking..."));
         return;
     }
     // In analysis mode the top line is already the engine's suggestion.
@@ -2132,6 +2170,7 @@ void MainWindow::stopEngineMatch() {
     // to the other engine, so an engine match kept running forever.
     pendingEngineSide_ = -1;
     ++goSeq_;  // cancels the pending 45 s fallback-move timer
+    ++bookSeq_; // cancels a queued opening-book move
     bookMovePending_ = false;
     stopAllPondering();
     if (whiteEngine_) whiteEngine_->stop();
@@ -2150,6 +2189,9 @@ void MainWindow::stopAll() {
     if (tournament_) tournament_->stop();
     abortHint();
     abortMover();
+    // Any book move queued for the previous game must never reach the new one.
+    ++bookSeq_;
+    bookMovePending_ = false;
     if (analyseAction_ && analyseAction_->isChecked()) {
         const bool blocked = analyseAction_->blockSignals(true);
         analyseAction_->setChecked(false);
@@ -2435,15 +2477,68 @@ void MainWindow::selfTest() {
                 QString err;
                 const bool pgnOk = game_->loadPgn(QString::fromLatin1("[Event \"t\"]\n\n1. e4 e5 2. Nf3 Nc6 1-0"), &err);
                 selftestLog(QString("pgn load ok=%1 ply=%2 result=%3 err=%4").arg(pgnOk).arg(game_->ply()).arg(game_->resultString(), err));
+                // Branch test: rewind to move 2 and play a different move. The new move
+                // must become the main line (ply/currentPly stay in sync, engine can move)
+                // while the old continuation is kept as a variation.
+                game_->newGame();
+                game_->playSan("e4");
+                game_->playSan("e5");
+                game_->playSan("Nf3");
+                game_->playSan("Nc6");
+                game_->goToPly(2);
+                const bool branched = game_->playSan("Nc3");
+                selftestLog(QString("branch test played=%1 ply=%2 current=%3 san=%4")
+                                .arg(branched).arg(game_->ply()).arg(game_->currentPly())
+                                .arg(game_->movetextSan()));
+                // Continuing an old variation must bring it back as the main line too,
+                // and the other line must stay in the tree as a variation.
+                game_->goToPly(2);
+                const bool reused = game_->playSan("Nc3");
+                int branches = 0;
+                if (!game_->rootNode()->children.empty()) {
+                    MoveNode* e4 = game_->rootNode()->children[0].get();
+                    if (!e4->children.empty()) branches = int(e4->children[0]->children.size());
+                }
+                selftestLog(QString("branch reuse played=%1 ply=%2 current=%3 variations=%4 san=%5")
+                                .arg(reused).arg(game_->ply()).arg(game_->currentPly()).arg(branches)
+                                .arg(game_->movetextSan()));
                 boardFromGame();
             });
-            QTimer::singleShot(1600, this, [this]() {
+            QTimer::singleShot(1600, this, [this, id]() {
                 QFile f("selftest.pgn");
                 if (f.open(QIODevice::WriteOnly)) f.write(game_->pgn().toUtf8());
                 selftestLog(QString("DONE ply=%1 result=%2").arg(game_->ply()).arg(game_->resultString()));
                 const QPixmap pm = grab();
                 pm.save("selftest.png");
-                QApplication::quit();
+                // Live branch test: White (human) rewinds in the history and plays a
+                // different move. Black is an engine and must answer on the new main
+                // line, which is exactly the bug reported from real play.
+                TimeControl noTc;
+                const int savedBookPlies = pgnBookPlies_;
+                pgnBookPlies_ = 0;   // force a real engine search, not the opening book
+                startGame(QString(), true, id, false, noTc, QString());
+                game_->playSan("e4");
+                game_->playSan("e5");
+                game_->playSan("Nf3");
+                game_->playSan("Nc6");
+                game_->goToPly(2);
+                const bool branchPlayed = game_->playSan("Nc3");
+                selftestLog(QString("live branch start played=%1 ply=%2 current=%3 pending=%4")
+                                .arg(branchPlayed).arg(game_->ply()).arg(game_->currentPly()).arg(pendingEngineSide_));
+                QTimer::singleShot(6500, this, [this, savedBookPlies]() {
+                    selftestLog(QString("live branch engine ply=%1 current=%2 san=%3")
+                                    .arg(game_->ply()).arg(game_->currentPly()).arg(game_->movetextSan()));
+                    // The "Play engine move" action must also work from a position in
+                    // the history, not only from the last move of the game.
+                    selftestLog("live engine button: pressing");
+                    playEngineMove();
+                    QTimer::singleShot(3000, this, [this, savedBookPlies]() {
+                        selftestLog(QString("live engine button ply=%1 current=%2 san=%3")
+                                        .arg(game_->ply()).arg(game_->currentPly()).arg(game_->movetextSan()));
+                        pgnBookPlies_ = savedBookPlies;
+                        QApplication::quit();
+                    });
+                });
             });
         });
     });

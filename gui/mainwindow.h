@@ -214,6 +214,7 @@ private:
     int pgnBookPlies_ = PgnBook::bookPlies;
     std::mt19937 bookRng_{std::random_device{}()};
     bool bookMovePending_ = false;
+    int bookSeq_ = 0;       // invalidates queued book moves from an older game/position
 };
 
 } // namespace arena

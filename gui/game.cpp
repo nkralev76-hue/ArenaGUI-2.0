@@ -94,6 +94,22 @@ void Game::rebuildMainlineCache() {
     }
 }
 
+void Game::promoteToMainline(MoveNode* node) {
+    // Walk up from `node` and make it the first child at every level, so the path
+    // from the root through it becomes the main line. The line that was main until
+    // now stays in the tree as a variation.
+    while (node && node->parent) {
+        auto& siblings = node->parent->children;
+        if (!siblings.empty() && siblings.front().get() != node) {
+            auto it = std::find_if(siblings.begin(), siblings.end(),
+                                   [node](const std::unique_ptr<MoveNode>& n) { return n.get() == node; });
+            if (it != siblings.end()) std::rotate(siblings.begin(), it, it + 1);
+        }
+        node = node->parent;
+    }
+    rebuildMainlineCache();
+}
+
 void Game::rebuildToNode(MoveNode* node) {
     pos_ = startPos_;
     QVector<MoveNode*> path;
@@ -168,7 +184,7 @@ QString Game::uciMoveList() const {
     return list.join(' ');
 }
 
-bool Game::play(Move m) {
+bool Game::play(Move m, bool asVariation) {
     if (finished()) return false;
     MoveList candidates;
     candidates.reserve(256);
@@ -188,6 +204,9 @@ bool Game::play(Move m) {
     for (auto& child : current_->children) {
         if (child->move.from() == m.from() && child->move.to() == m.to() && child->move.promo() == m.promo()) {
             stopClock();
+            // Continuing an existing line (for example an old variation the user
+            // rewound to) makes it the main line again.
+            if (!asVariation) promoteToMainline(child.get());
             rebuildToNode(child.get());
             emit moved(current_->ply(), m, child->san);
             emit positionChanged();
@@ -214,7 +233,15 @@ bool Game::play(Move m) {
     MoveNode* raw = node.get();
     current_->children.push_back(std::move(node));
     current_ = raw;
-    rebuildMainlineCache();
+    if (!asVariation) {
+        // The user went back in the history and played a different move: the new move
+        // becomes the main line and the old continuation is kept as a variation.
+        // Appending it instead made it an invisible sibling, so mainline_ (and with it
+        // ply(), the PGN and the engine) kept following the old line.
+        promoteToMainline(raw);
+    } else {
+        rebuildMainlineCache();
+    }
 
     emit moved(current_->ply(), m, san);
     emit positionChanged();
@@ -222,14 +249,14 @@ bool Game::play(Move m) {
     return true;
 }
 
-bool Game::playUci(const QString& uci) {
+bool Game::playUci(const QString& uci, bool asVariation) {
     Move m = pos_.parseUci(uci.toStdString());
-    return play(m);
+    return play(m, asVariation);
 }
 
-bool Game::playSan(const QString& san) {
+bool Game::playSan(const QString& san, bool asVariation) {
     Move m = pos_.parseSan(san.toStdString());
-    return play(m);
+    return play(m, asVariation);
 }
 
 bool Game::playLan(const QString& lan) { return playUci(lan); }
@@ -571,7 +598,7 @@ bool Game::loadPgn(const QString& text, QString* error) {
         }
         int nag = 0; QString san = stripNag(token, nag);
         if (san.isEmpty()) continue;
-        if (!playSan(san)) { if (error) *error = tr("Could not parse move \"%1\".").arg(token); return false; }
+        if (!playSan(san, true)) { if (error) *error = tr("Could not parse move \"%1\".").arg(token); return false; }
         if (nag && current_ && current_ != root_.get()) current_->nag = nag;
     }
     rebuildToNode(mainline_.isEmpty() ? root_.get() : mainline_.last());

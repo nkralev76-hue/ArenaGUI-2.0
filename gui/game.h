@@ -145,11 +145,13 @@ public:
 
 
 
-    bool play(Move m);
+    // asVariation = true keeps an existing continuation as a side line (used by the
+    // PGN importer). Interactive play promotes the new move to the main line instead.
+    bool play(Move m, bool asVariation = false);
 
-    bool playUci(const QString& uci);
+    bool playUci(const QString& uci, bool asVariation = false);
 
-    bool playSan(const QString& san);
+    bool playSan(const QString& san, bool asVariation = false);
 
     bool playLan(const QString& lan);
 
@@ -254,6 +256,9 @@ private:
     void rebuildToNode(MoveNode* node);
 
     void rebuildMainlineCache();
+
+    // Reorders the tree so the line through `node` becomes the main line.
+    void promoteToMainline(MoveNode* node);
 
     void afterMove();
 
