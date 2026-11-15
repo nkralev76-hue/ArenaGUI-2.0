@@ -454,7 +454,7 @@ QString Game::pgn() const {
 }
 
 bool Game::loadPgn(const QString& text, QString* error) {
-    GameTags tags; QRegularExpression tagRe("\[([A-Za-z0-9_]+)\s+\\\"([^\\\"]*)\\\"\]");
+    GameTags tags; QRegularExpression tagRe("\[([A-Za-z0-9_]+)\s+\"([^\"]*)\"\]");
     auto itTag = tagRe.globalMatch(text); QString fen; QString variant;
     while (itTag.hasNext()) {
         auto m = itTag.next(); const QString key = m.captured(1), value = m.captured(2);
@@ -471,11 +471,7 @@ bool Game::loadPgn(const QString& text, QString* error) {
       else if (trimmed.endsWith("1/2-1/2")) loadedResult = GameResult::Draw; }
     int bodyStart = text.lastIndexOf(']');
     QString body = bodyStart >= 0 ? text.mid(bodyStart + 1) : text;
-    { QString outStr; int depth = 0;
-      for (int i = 0; i < body.size(); ++i) { QChar c = body[i];
-        if (c == '{') { int j = body.indexOf('}', i); if (j < 0) j = body.size() - 1; if (depth == 0) outStr += body.mid(i, j - i + 1); i = j; }
-        else if (c == '(') { depth++; } else if (c == ')') { if (depth > 0) depth--; } else if (depth == 0) outStr += c; }
-      body = outStr; }
+
     QStringList pgnComments;
     { QRegularExpression cmtRe(R"(\{([^}]*)\})"); QString outStr; int last = 0; auto it = cmtRe.globalMatch(body);
       while (it.hasNext()) { auto m = it.next(); outStr += body.mid(last, m.capturedStart() - last);
@@ -485,22 +481,66 @@ bool Game::loadPgn(const QString& text, QString* error) {
       while (it.hasNext()) { auto m = it.next(); outStr += body.mid(last, m.capturedStart() - last);
         outStr += QString(" __CMT%1__ ").arg(pgnComments.size()); pgnComments << m.captured(1).trimmed(); last = m.capturedEnd(); }
       outStr += body.mid(last); body = outStr; }
-    body.replace(QRegularExpression(R"(\d+\.(\.\.)?)"), " "); body.replace(QRegularExpression(R"((1-0|0-1|1/2-1/2|\*))"), " ");
+
+    body.replace('(', " ( ").replace(')', " ) ");
+    body.replace(QRegularExpression(R"(\d+\.(\.\.)?)"), " ");
+    body.replace(QRegularExpression(R"((1-0|0-1|1/2-1/2|\*))"), " ");
     QStringList tokens = body.split(QRegularExpression(R"(\s+)"), Qt::SkipEmptyParts);
+
     if (fen.isEmpty()) fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     newGame(fen, tags);
     if (variant.compare("Chess960", Qt::CaseInsensitive) == 0 || variant.compare("Fischerandom", Qt::CaseInsensitive) == 0) { pos_.chess960 = true; startPos_.chess960 = true; }
     setTimeControl(TimeControl{});
+
+    QVector<MoveNode*> ravStack;
+    auto nagFromDollar = [](const QString& t) -> int {
+        if (t == "$1") return 1; if (t == "$2") return 2; if (t == "$3") return 3;
+        if (t == "$4") return 4; if (t == "$5") return 5; if (t == "$6") return 6; return 0;
+    };
+    auto stripNag = [](QString s, int& nag) -> QString {
+        nag = 0;
+        if (s.endsWith("!!")) { nag = 3; s.chop(2); }
+        else if (s.endsWith("??")) { nag = 4; s.chop(2); }
+        else if (s.endsWith("!?")) { nag = 5; s.chop(2); }
+        else if (s.endsWith("?!")) { nag = 6; s.chop(2); }
+        else if (s.endsWith('!')) { nag = 1; s.chop(1); }
+        else if (s.endsWith('?')) { nag = 2; s.chop(1); }
+        return s;
+    };
+
     for (const QString& token : tokens) {
-        if (token.startsWith("__CMT") && token.endsWith("__")) { bool okIdx = false; int idx = token.mid(5, token.size() - 7).toInt(&okIdx);
-            if (okIdx && idx >= 0 && idx < pgnComments.size() && !mainline_.isEmpty()) setComment(mainline_.size() - 1, pgnComments[idx]); continue; }
-        if (token.startsWith('$')) { int tn = 0; if (token=="$1") tn=1; else if (token=="$2") tn=2; else if (token=="$3") tn=3; else if (token=="$4") tn=4; else if (token=="$5") tn=5; else if (token=="$6") tn=6; if (tn && !mainline_.isEmpty()) setNag(mainline_.size()-1, tn); continue; }
-        int nag = 0; QString san = token;
-        if (san.endsWith("!!")) { nag=3; san.chop(2);} else if (san.endsWith("??")) { nag=4; san.chop(2);} else if (san.endsWith("!?")) { nag=5; san.chop(2);} else if (san.endsWith("?!")) { nag=6; san.chop(2);} else if (san.endsWith('!') ) { nag=1; san.chop(1);} else if (san.endsWith('?') ) { nag=2; san.chop(1);}
+        if (token == "(") {
+            MoveNode* returnNode = current_;
+            MoveNode* branchPoint = (current_ && current_->parent) ? current_->parent : root_.get();
+            ravStack.push_back(returnNode);
+            rebuildToNode(branchPoint);
+            continue;
+        }
+        if (token == ")") {
+            if (!ravStack.isEmpty()) {
+                MoveNode* returnNode = ravStack.back();
+                ravStack.pop_back();
+                rebuildToNode(returnNode ? returnNode : root_.get());
+            }
+            continue;
+        }
+        if (token.startsWith("__CMT") && token.endsWith("__")) {
+            bool okIdx = false; int idx = token.mid(5, token.size() - 7).toInt(&okIdx);
+            if (okIdx && idx >= 0 && idx < pgnComments.size() && current_ && current_ != root_.get())
+                current_->comment = pgnComments[idx];
+            continue;
+        }
+        if (token.startsWith('$')) {
+            int tn = nagFromDollar(token);
+            if (tn && current_ && current_ != root_.get()) current_->nag = tn;
+            continue;
+        }
+        int nag = 0; QString san = stripNag(token, nag);
         if (san.isEmpty()) continue;
         if (!playSan(san)) { if (error) *error = tr("Could not parse move \"%1\".").arg(token); return false; }
-        if (nag) setNag(mainline_.size()-1, nag);
+        if (nag && current_ && current_ != root_.get()) current_->nag = nag;
     }
+    rebuildToNode(mainline_.isEmpty() ? root_.get() : mainline_.last());
     if (loadedResult != GameResult::InProgress) finish(loadedResult, tr("Result from PGN"));
     return true;
 }
