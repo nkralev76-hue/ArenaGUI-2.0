@@ -50,6 +50,7 @@ private:
     QSpinBox* threads_;
     QSpinBox* skill_;
     QCheckBox* ownBook_;
+    QCheckBox* ponder_;
     QTableWidget* options_;
     QLabel* optStatus_;
     QVector<UciOption> optionDefs_;

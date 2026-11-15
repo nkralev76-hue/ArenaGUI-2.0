@@ -228,6 +228,7 @@ void EngineWorker::handleLine(const QString& line) {
                 if (!tb.isEmpty()) setOption("SyzygyPath", tb);
             }
             if (profile_.ownBook) setOption("OwnBook", true);
+            if (supportsOption("Ponder")) setOption("Ponder", profile_.ponder);
             sendUciNewGame();
             send("isready");
             state_ = State::Starting;

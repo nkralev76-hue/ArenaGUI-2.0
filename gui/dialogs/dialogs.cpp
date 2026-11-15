@@ -75,6 +75,7 @@ EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* pare
     skill_ = new QSpinBox(this);
     skill_->setRange(0, 20);
     ownBook_ = new QCheckBox(tr("Allow engine's own opening book"), this);
+    ponder_ = new QCheckBox(tr("Ponder (think on opponent's time)"), this);
     status_ = new QLabel(this);
     log_ = new QPlainTextEdit(this);
     log_->setReadOnly(true);
@@ -90,6 +91,7 @@ EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* pare
     form->addRow(tr("Threads"), threads_);
     form->addRow(tr("Skill level"), skill_);
     form->addRow(QString(), ownBook_);
+    form->addRow(QString(), ponder_);
 
     auto* optBox = new QGroupBox(tr("Engine options (UCI)"), this);
     auto* optLay = new QVBoxLayout(optBox);
@@ -171,6 +173,7 @@ void EngineManagerDialog::loadIntoForm(int row) {
     threads_->setValue(p->threads);
     skill_->setValue(p->skill);
     ownBook_->setChecked(p->ownBook);
+    ponder_->setChecked(p->ponder);
     fillOptionRows();
 }
 
@@ -185,6 +188,7 @@ EngineProfile EngineManagerDialog::profileFromForm() const {
     p.threads = threads_->value();
     p.skill = skill_->value();
     p.ownBook = ownBook_->isChecked();
+    p.ponder = ponder_->isChecked();
     p.options = collectOptionValues();
     return p;
 }

@@ -55,6 +55,7 @@ struct EngineProfile {
     QString workingDir;
     QMap<QString, QVariant> options;
     bool ownBook = true;
+    bool ponder = false;
     int hashMb = 128;
     int threads = 1;
     int skill = 20;

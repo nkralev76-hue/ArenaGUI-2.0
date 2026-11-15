@@ -60,6 +60,7 @@ void EngineRegistry::remove(const QString& id) {
                 engines_.front().name = "ArenaEngine 2.0";
                 engines_.front().path = bundledEnginePath();
                 engines_.front().ownBook = true;
+                engines_.front().ponder = false;
                 break;
             }
             engines_.removeAt(i);
@@ -103,6 +104,7 @@ void EngineRegistry::ensureDefaults() {
             if (engines_[keep].name.isEmpty()) engines_[keep].name = QStringLiteral("ArenaEngine 2.0");
             if (QFileInfo::exists(bundled)) engines_[keep].path = bundled;
             engines_[keep].ownBook = true;
+            // keep ponder as configured
         }
     }
 
@@ -114,6 +116,7 @@ void EngineRegistry::ensureDefaults() {
         p.name = QStringLiteral("ArenaEngine 2.0");
         p.path = bundled;
         p.ownBook = true;
+        p.ponder = false;
         p.elo = 2000;
         p.id = QStringLiteral("bundled-engine");
         bool idTaken = false;
@@ -146,6 +149,7 @@ void EngineRegistry::load() {
                 p.args = o["args"].toString();
                 p.workingDir = o["workingDir"].toString();
                 p.ownBook = o["ownBook"].toBool(true);
+                p.ponder = o["ponder"].toBool(false);
                 p.hashMb = o["hash"].toInt(128);
                 p.threads = o["threads"].toInt(1);
                 p.skill = o["skill"].toInt(20);
@@ -170,6 +174,7 @@ void EngineRegistry::save() const {
         o["args"] = e.args;
         o["workingDir"] = e.workingDir;
         o["ownBook"] = e.ownBook;
+        o["ponder"] = e.ponder;
         o["hash"] = e.hashMb;
         o["threads"] = e.threads;
         o["skill"] = e.skill;
