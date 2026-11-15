@@ -17,6 +17,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
+#include <QSettings>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QScrollArea>
@@ -881,6 +882,68 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
     form->addRow(QString(), bookInfo_);
     form->addRow(tr("PGN output"), pgnRow);
 
+    auto* summary = new QLabel(settings);
+    summary->setWordWrap(true);
+    summary->setStyleSheet("color:#cfe3ff; font-size:12px; padding:6px; background:#1e2a38; border:1px solid #334;");
+    form->addRow(tr("Summary"), summary);
+
+    auto updateSummary = [this, summary]() {
+        const int n = [&]() { int c=0; for(int i=0;i<engines_->count();++i) if(engines_->item(i)->checkState()==Qt::Checked) ++c; return c; }();
+        QString fmt = format_->currentIndex()==0 ? tr("Round robin") : tr("Gauntlet");
+        QString tc = useClock_->isChecked() ? tr("%1 min + %2 s").arg(minutes_->value()).arg(increment_->value()) : tr("no clock");
+        QString book = book_->isChecked() ? tr("book %1 plies").arg(bookPlies_->value()) : tr("no book");
+        summary->setText(tr("Engines: %1 · %2, %3 cycle(s), %4 · %5 · resign %6cp/%7m · draw %8cp/%9m/%10 plies · %11")
+            .arg(n).arg(fmt).arg(cycles_->value())
+            .arg(swap_->isChecked()?tr("swap colors"):tr("no swap"))
+            .arg(tc)
+            .arg(resignCp_->value()).arg(resignMoves_->value())
+            .arg(drawCp_->value()).arg(drawMoves_->value()).arg(maxMoves_->value())
+            .arg(book));
+    };
+    connect(format_, qOverload<int>(&QComboBox::currentIndexChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(cycles_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(swap_, &QCheckBox::toggled, this, [updateSummary](bool){ updateSummary(); });
+    connect(useClock_, &QCheckBox::toggled, this, [updateSummary](bool){ updateSummary(); });
+    connect(minutes_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(increment_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(resignCp_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(resignMoves_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(drawCp_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(drawMoves_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(maxMoves_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(book_, &QCheckBox::toggled, this, [updateSummary](bool){ updateSummary(); });
+    connect(bookPlies_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(engines_, &QListWidget::itemChanged, this, [updateSummary](QListWidgetItem*){ updateSummary(); });
+
+    // Load last tournament settings
+    {
+        QSettings ts("ArenaGUI", "ArenaGUI");
+        format_->setCurrentIndex(ts.value("tournament/format", format_->currentIndex()).toInt());
+        cycles_->setValue(ts.value("tournament/cycles", cycles_->value()).toInt());
+        swap_->setChecked(ts.value("tournament/swapColors", swap_->isChecked()).toBool());
+        useClock_->setChecked(ts.value("tournament/useClock", useClock_->isChecked()).toBool());
+        minutes_->setValue(ts.value("tournament/minutes", minutes_->value()).toInt());
+        increment_->setValue(ts.value("tournament/increment", increment_->value()).toInt());
+        resignCp_->setValue(ts.value("tournament/resignCp", resignCp_->value()).toInt());
+        resignMoves_->setValue(ts.value("tournament/resignMoves", resignMoves_->value()).toInt());
+        drawCp_->setValue(ts.value("tournament/drawCp", drawCp_->value()).toInt());
+        drawMoves_->setValue(ts.value("tournament/drawMoves", drawMoves_->value()).toInt());
+        maxMoves_->setValue(ts.value("tournament/maxMoves", maxMoves_->value()).toInt());
+        book_->setChecked(ts.value("tournament/useBook", book_->isChecked()).toBool());
+        bookPlies_->setValue(ts.value("tournament/bookPlies", bookPlies_->value()).toInt());
+        bookPlies_->setEnabled(book_->isChecked());
+        const QString lastPgnOut = ts.value("tournament/pgnOut").toString();
+        if (!lastPgnOut.isEmpty() && pgn_) pgn_->setText(lastPgnOut);
+        const QStringList sel = ts.value("tournament/selectedEngines").toStringList();
+        if (!sel.isEmpty()) {
+            for (int i = 0; i < engines_->count(); ++i) {
+                auto* it = engines_->item(i);
+                if (sel.contains(it->data(Qt::UserRole).toString())) it->setCheckState(Qt::Checked);
+            }
+        }
+    }
+    updateSummary();
+
     auto* scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
@@ -914,7 +977,29 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Start tournament"));
     buttons->button(QDialogButtonBox::Ok)->setProperty("accent", true);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
+        QSettings ts("ArenaGUI", "ArenaGUI");
+        ts.setValue("tournament/format", format_->currentIndex());
+        ts.setValue("tournament/cycles", cycles_->value());
+        ts.setValue("tournament/swapColors", swap_->isChecked());
+        ts.setValue("tournament/useClock", useClock_->isChecked());
+        ts.setValue("tournament/minutes", minutes_->value());
+        ts.setValue("tournament/increment", increment_->value());
+        ts.setValue("tournament/resignCp", resignCp_->value());
+        ts.setValue("tournament/resignMoves", resignMoves_->value());
+        ts.setValue("tournament/drawCp", drawCp_->value());
+        ts.setValue("tournament/drawMoves", drawMoves_->value());
+        ts.setValue("tournament/maxMoves", maxMoves_->value());
+        ts.setValue("tournament/useBook", book_->isChecked());
+        ts.setValue("tournament/bookPlies", bookPlies_->value());
+        ts.setValue("tournament/pgnOut", pgn_->text());
+        QStringList sel;
+        for (int i = 0; i < engines_->count(); ++i)
+            if (engines_->item(i)->checkState() == Qt::Checked)
+                sel << engines_->item(i)->data(Qt::UserRole).toString();
+        ts.setValue("tournament/selectedEngines", sel);
+        accept();
+    });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);
     connect(pgnBtn, &QPushButton::clicked, this, [this]() {
