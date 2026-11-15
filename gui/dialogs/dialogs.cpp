@@ -29,6 +29,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
+#include <QTextBrowser>
 #include <QProcess>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -1052,26 +1053,80 @@ QString PgnDialog::text() const { return editor_->toPlainText(); }
 
 // ---------------------------------------------------------------- about
 AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
-    setWindowTitle(tr("About ArenaGUI"));
-    resize(520, 420);
+    setWindowTitle(tr("About ArenaGUI / Help"));
+    resize(700, 600);
     auto* root = new QVBoxLayout(this);
+
+    auto* header = new QHBoxLayout();
     auto* logo = new QLabel(this);
-    logo->setPixmap(piecePixmap(KING, WHITE, 96));
-    logo->setAlignment(Qt::AlignCenter);
-    auto* title = new QLabel("<h1>ArenaGUI 2.0</h1>", this);
-    title->setAlignment(Qt::AlignCenter);
-    auto* text = new QLabel(tr(
-        "<p style='text-align:center;color:#a9b6c7'>A modern chess GUI in the spirit of the classic Arena.<br>"
+    logo->setPixmap(piecePixmap(KING, WHITE, 72));
+    logo->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
+    header->addWidget(logo);
+
+    auto* titleBox = new QVBoxLayout();
+    auto* title = new QLabel("<h2>ArenaGUI 2.0</h2>", this);
+    auto* subtitle = new QLabel(tr(
+        "<p style='color:#a9b6c7'>A modern chess GUI in the spirit of the classic Arena. "
         "Play, analyse, and run engine tournaments — with a built-in UCI engine.</p>"
-        "<p style='text-align:center'><b>Built-in engine</b> ArenaEngine 2.0<br>"
-        "PVS search, transposition table, tapered evaluation, MultiPV analysis.</p>"
-        "<p style='text-align:center;color:#7d8a9c'>Qt %1 · C++20 · %2</p>").arg(QT_VERSION_STR, QSysInfo::prettyProductName()), this);
-    text->setWordWrap(true);
-    root->addStretch();
-    root->addWidget(logo);
-    root->addWidget(title);
-    root->addWidget(text);
-    root->addStretch();
+        "<p><b>Built-in engine:</b> ArenaEngine 2.0 (PVS search, TT, tapered evaluation, MultiPV).</p>"
+        "<p style='color:#7d8a9c'>Qt %1 · C++20 · %2</p>").arg(QT_VERSION_STR, QSysInfo::prettyProductName()), this);
+    subtitle->setWordWrap(true);
+    titleBox->addWidget(title);
+    titleBox->addWidget(subtitle);
+    header->addLayout(titleBox, 1);
+    root->addLayout(header);
+
+    auto* help = new QTextBrowser(this);
+    help->setOpenExternalLinks(false);
+    help->setHtml(tr(
+        "<h3>Quick start</h3>"
+        "<ul>"
+        "<li><b>New game:</b> <i>Game → New game…</i> (Ctrl+N) — choose sides (Human/Engine), time control, starting position.</li>"
+        "<li><b>Play vs engine / analysis:</b> use the Engine menu actions (analyse, hint, play against engine) and engine panels.</li>"
+        "<li><b>Load/Save PGN:</b> <i>Game → Load PGN…</i> (Ctrl+Shift+O), <i>Save PGN…</i> (Ctrl+S). You can also paste FEN (Ctrl+Shift+V) or copy FEN/PGN.</li>"
+        "</ul>"
+        "<h3>PGN databases (multiple games)</h3>"
+        "<ul>"
+        "<li>When you load a PGN file with many games, you can pick a game from the list.</li>"
+        "<li><b>Previous/Next game in database:</b> Ctrl+Left / Ctrl+Right (or Game menu).</li>"
+        "<li><b>GAMES panel</b> (right side): browse games, click to load. Use the filter box to search by player, event, date, result, round, and <b>Clear</b> to reset the filter.</li>"
+        "<li>The last opened PGN database and selected game are restored on restart.</li>"
+        "</ul>"
+        "<h3>Board interaction</h3>"
+        "<ul>"
+        "<li><b>Move pieces:</b> click or drag (when it is your turn).</li>"
+        "<li><b>Right-click drag:</b> draw arrows and highlight squares on the board.</li>"
+        "<li><b>Shift + Right-click:</b> board context menu (Flip board, Copy FEN, Copy PGN, Clear drawn arrows/highlights).</li>"
+        "<li><b>Flip board:</b> Ctrl+F (also available in menus/context menu).</li>"
+        "</ul>"
+        "<h3>Keyboard shortcuts</h3>"
+        "<table cellpadding='4'>"
+        "<tr><td><b>Ctrl+N</b></td><td>New game</td></tr>"
+        "<tr><td><b>Ctrl+Z</b></td><td>Undo</td></tr>"
+        "<tr><td><b>Ctrl+F</b></td><td>Flip board</td></tr>"
+        "<tr><td><b>Home / End</b></td><td>Go to first / last move</td></tr>"
+        "<tr><td><b>Left / Right</b></td><td>Previous / next move (in game)</td></tr>"
+        "<tr><td><b>Ctrl+Left / Ctrl+Right</b></td><td>Previous / next game in opened PGN database</td></tr>"
+        "<tr><td><b>Ctrl+Shift+O</b></td><td>Load PGN</td></tr>"
+        "<tr><td><b>Ctrl+S</b></td><td>Save PGN</td></tr>"
+        "<tr><td><b>Ctrl+Shift+C</b></td><td>Copy FEN</td></tr>"
+        "<tr><td><b>Ctrl+Shift+V</b></td><td>Paste FEN</td></tr>"
+        "<tr><td><b>F4</b></td><td>Analyse</td></tr>"
+        "<tr><td><b>H</b></td><td>Hint</td></tr>"
+        "<tr><td><b>Ctrl+Shift+M</b></td><td>Play engine move / play against engine</td></tr>"
+        "<tr><td><b>Ctrl+T</b></td><td>Tournament</td></tr>"
+        "<tr><td><b>Ctrl+M</b></td><td>Toggle sound (if enabled)</td></tr>"
+        "<tr><td><b>Ctrl+Q</b></td><td>Quit</td></tr>"
+        "</table>"
+        "<h3>Tips</h3>"
+        "<ul>"
+        "<li>Use the <b>Engine</b> menu to manage engines, set opening book (PGN) and depth, and configure Syzygy tablebases.</li>"
+        "<li>For tournaments, open <i>Engine → Tournament…</i> and select at least two engines.</li>"
+        "<li>Most actions are also available from the menus and panels — explore the View menu to show/hide panels.</li>"
+        "</ul>"
+    ));
+    root->addWidget(help, 1);
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);
