@@ -55,6 +55,7 @@ private:
     QLabel* optStatus_;
     QVector<UciOption> optionDefs_;
     EngineWorker* optionProbe_ = nullptr;
+    EngineWorker* testWorker_ = nullptr;
     QPlainTextEdit* log_;
     QLabel* status_;
     QString currentId_;

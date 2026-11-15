@@ -47,6 +47,17 @@
 
 namespace arena {
 
+namespace {
+// Options that already have a dedicated control in the dialog. They are not
+// duplicated in the raw UCI table, and the dedicated field is the single source
+// of truth when the worker configures the engine.
+bool hasDedicatedControl(const QString& name) {
+    return name == QLatin1String("Threads") || name == QLatin1String("Hash") ||
+           name == QLatin1String("Skill Level") || name == QLatin1String("OwnBook") ||
+           name == QLatin1String("Ponder");
+}
+} // namespace
+
 // ---------------------------------------------------------------- engines
 EngineManagerDialog::EngineManagerDialog(EngineRegistry* registry, QWidget* parent)
     : QDialog(parent), registry_(registry) {
@@ -183,7 +194,15 @@ void EngineManagerDialog::loadIntoForm(int row) {
     threads_->setValue(p->threads);
     skill_->setValue(p->skill);
     ownBook_->setChecked(p->ownBook);
-    ponder_->setChecked(p->ponder);
+    // Older builds exposed Ponder in the UCI table as well. If it was enabled
+    // there, carry that over to the checkbox so ponder does not silently turn off.
+    bool ponderOn = p->ponder;
+    if (p->options.contains("Ponder")) {
+        const QVariant v = p->options.value("Ponder");
+        ponderOn = ponderOn || v.toBool() ||
+                   v.toString().compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
+    }
+    ponder_->setChecked(ponderOn);
     fillOptionRows();
 }
 
@@ -199,7 +218,9 @@ EngineProfile EngineManagerDialog::profileFromForm() const {
     p.skill = skill_->value();
     p.ownBook = ownBook_->isChecked();
     p.ponder = ponder_->isChecked();
-    p.options = collectOptionValues();
+    // Keep the stored UCI values until the user actually reads the option list;
+    // otherwise pressing Save (or Test) with an unread table would wipe them.
+    if (options_ && options_->rowCount() > 0) p.options = collectOptionValues();
     return p;
 }
 
@@ -268,6 +289,7 @@ void EngineManagerDialog::fillOptionRows() {
     }
     // Values saved for options this engine no longer lists stay editable.
     for (auto it = saved.constBegin(); it != saved.constEnd(); ++it) {
+        if (hasDedicatedControl(it.key())) continue;
         bool known = false;
         for (const UciOption& o : optionDefs_)
             if (o.name == it.key()) { known = true; break; }
@@ -307,11 +329,9 @@ void EngineManagerDialog::readEngineOptions() {
     optionProbe_ = w;
     connect(w, &EngineWorker::ready, this, [this, w]() {
         // These have dedicated fields above, so they are not duplicated here.
-        const QStringList dedicated = {QStringLiteral("Threads"), QStringLiteral("Hash"),
-                                       QStringLiteral("Skill Level"), QStringLiteral("OwnBook")};
         optionDefs_.clear();
         for (const UciOption& o : w->advertisedOptions()) {
-            if (o.isButton() || dedicated.contains(o.name)) continue;
+            if (o.isButton() || hasDedicatedControl(o.name)) continue;
             optionDefs_.push_back(o);
         }
         fillOptionRows();
@@ -382,32 +402,43 @@ void EngineManagerDialog::testEngine() {
     log_->clear();
     const QString path = path_->text().trimmed();
     if (path.isEmpty()) { status_->setText(tr("Choose an executable first.")); return; }
+    if (testWorker_) { testWorker_->killProcess(); testWorker_->deleteLater(); testWorker_ = nullptr; }
+    const EngineProfile profile = profileFromForm();
     status_->setText(tr("Testing…"));
-    auto* proc = new QProcess(this);
-    proc->setProgram(path);
-    proc->setArguments(QProcess::splitCommand(args_->text()));
-    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc]() {
-        log_->appendPlainText(QString::fromUtf8(proc->readAllStandardOutput()));
+    log_->appendPlainText(tr("--- UCI handshake: --> = sent by ArenaGUI, <-- = engine reply"));
+    log_->appendPlainText(tr("--- \"default ...\" is the engine's factory default, not your setting"));
+    auto* w = new EngineWorker(profile, this);
+    w->setLogging(true);
+    testWorker_ = w;
+    connect(w, &EngineWorker::logLine, this, [this](const QString& text, bool) { log_->appendPlainText(text); });
+    connect(w, &EngineWorker::ready, this, [this, w, profile]() {
+        const int opts = w->advertisedOptions().size();
+        QStringList sent;
+        if (profile.hashMb > 0) sent << QStringLiteral("Hash %1 MB").arg(profile.hashMb);
+        if (profile.threads > 0) sent << QStringLiteral("Threads %1").arg(profile.threads);
+        if (profile.skill < 20) sent << QStringLiteral("Skill %1").arg(profile.skill);
+        sent << tr("Ponder %1").arg(profile.ponder ? tr("on") : tr("off"));
+        if (!profile.ownBook) sent << tr("OwnBook off");
+        log_->appendPlainText(tr("--- handshake OK: %1 UCI options; ArenaGUI values: %2 ---")
+                                  .arg(opts).arg(sent.join(", ")));
+        status_->setText(tr("Handshake OK — %1 options. ArenaGUI sends: %2.")
+                             .arg(opts).arg(sent.join(", ")));
+        if (testWorker_ == w) testWorker_ = nullptr;
+        w->quitGracefully();
+        w->deleteLater();
     });
-    connect(proc, &QProcess::readyReadStandardError, this, [this, proc]() {
-        log_->appendPlainText(QString::fromUtf8(proc->readAllStandardError()));
+    connect(w, &EngineWorker::engineDied, this, [this, w](const QString& reason) {
+        if (testWorker_ == w) testWorker_ = nullptr;
+        status_->setText(reason);
+        log_->appendPlainText(tr("--- %1 ---").arg(reason));
+        w->deleteLater();
     });
-    connect(proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-        status_->setText(tr("Failed to start the executable."));
-    });
-    connect(proc, &QProcess::finished, this, [this, proc]() {
-        status_->setText(tr("Process finished."));
-        proc->deleteLater();
-    });
-    proc->start();
-    if (proc->waitForStarted(5000)) {
-        proc->write("uci\n");
-        QTimer::singleShot(1500, this, [this, proc]() {
-            if (proc->state() != QProcess::NotRunning) {
-                proc->write("quit\n");
-                status_->setText(tr("UCI probe sent — see log."));
-            }
-        });
+    QString err;
+    if (!w->start(&err)) {
+        status_->setText(err.isEmpty() ? tr("Engine failed to start.") : err);
+        log_->appendPlainText(tr("--- %1 ---").arg(status_->text()));
+        if (testWorker_ == w) testWorker_ = nullptr;
+        w->deleteLater();
     }
 }
 

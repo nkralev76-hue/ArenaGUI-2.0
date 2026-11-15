@@ -254,6 +254,13 @@ void EngineWorker::handleLine(const QString& line) {
             if (mpv_ > 1) setOption("MultiPV", mpv_);
             for (auto it = profile_.options.constBegin(); it != profile_.options.constEnd(); ++it) {
                 if (!supportsOption(it.key())) continue;   // never send options the engine lacks
+                // These have dedicated profile fields below, so sending the raw copy
+                // too could contradict the checkbox (for example Ponder).
+                const QString& n = it.key();
+                if (n == QLatin1String("Threads") || n == QLatin1String("Hash") ||
+                    n == QLatin1String("Skill Level") || n == QLatin1String("OwnBook") ||
+                    n == QLatin1String("Ponder"))
+                    continue;
                 setOption(it.key(), it.value());
             }
             // Global Syzygy tablebases path (applies when the engine supports it and
@@ -262,7 +269,9 @@ void EngineWorker::handleLine(const QString& line) {
                 const QString tb = QSettings("ArenaGUI", "ArenaGUI").value("syzygyPath").toString().trimmed();
                 if (!tb.isEmpty()) setOption("SyzygyPath", tb);
             }
-            if (profile_.ownBook && supportsOption("OwnBook")) setOption("OwnBook", true);
+            // The checkbox is authoritative in both directions: an engine whose
+            // default is "true" must still get OwnBook=false when it is unchecked.
+            if (supportsOption("OwnBook")) setOption("OwnBook", profile_.ownBook);
             if (supportsOption("Ponder")) setOption("Ponder", profile_.ponder);
             sendUciNewGame();
             send("isready");
