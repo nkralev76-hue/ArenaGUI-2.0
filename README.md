@@ -26,4 +26,4 @@ Adjust paths and generator according to your local Qt6/MSYS2 or other toolchain 
 
 ## License
 
-This project is licensed under the **Apache License 2.0**. See [LICENSE](LICENSE).
+This project is licensed under the **GNU GPL v3.0**. See [LICENSE](LICENSE).
