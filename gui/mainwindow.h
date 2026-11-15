@@ -104,6 +104,7 @@ private:
     void stopTournament();
     void refreshStandings();
     void refreshDbGamesList();
+    void restoreLastPgnDb();
     void updateArrowFromPv(const QVector<Move>& pv);
     void clearAnalysisArrows();
     void beep(int kind);
@@ -138,6 +139,8 @@ private:
     QString currentPgnPath_;
     std::vector<arena::PgnGameInfo> dbGames_;
     int dbGameIndex_ = -1;
+    QString lastPgnPath_;
+    int lastPgnGameIndex_ = -1;
     int multiPv_ = 3;
     QAction* prevGameAct_ = nullptr;
     QAction* nextGameAct_ = nullptr;
@@ -154,6 +157,7 @@ private:
     MoveListWidget* moveList_ = nullptr;
     AnalysisPanel* analysis_ = nullptr;
     QListWidget* dbGamesList_ = nullptr;
+    QLineEdit* dbGamesFilter_ = nullptr;
     EvalGraphWidget* evalGraph_ = nullptr;
     CapturedPiecesWidget* captured_ = nullptr;
     EngineStatsWidget* engineStats_ = nullptr;

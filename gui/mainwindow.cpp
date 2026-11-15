@@ -41,6 +41,7 @@
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QLineEdit>
 #include <QtMath>
 #include <functional>
 #include <memory>
@@ -160,6 +161,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), settings_("ArenaG
     boardFromGame();
     updateTurnIndicator();
     setStatusText(tr("Ready — press New Game (Ctrl+N) to start."));
+    restoreLastPgnDb();
 }
 
 MainWindow::~MainWindow() {
@@ -652,9 +654,20 @@ void MainWindow::buildDocks() {
 
     auto* gamesDock = new QDockWidget(tr("GAMES"), this);
     gamesDock->setObjectName("gamesDock");
-    dbGamesList_ = new QListWidget(gamesDock);
-    dbGamesList_->setAlternatingRowColors(true);
-    gamesDock->setWidget(dbGamesList_);
+    {
+        auto* w = new QWidget(gamesDock);
+        auto* lay = new QVBoxLayout(w);
+        lay->setContentsMargins(4,4,4,4);
+        lay->setSpacing(4);
+        dbGamesFilter_ = new QLineEdit(w);
+        dbGamesFilter_->setPlaceholderText(tr("Filter by player or year…"));
+        connect(dbGamesFilter_, &QLineEdit::textChanged, this, [this]() { refreshDbGamesList(); });
+        dbGamesList_ = new QListWidget(w);
+        dbGamesList_->setAlternatingRowColors(true);
+        lay->addWidget(dbGamesFilter_);
+        lay->addWidget(dbGamesList_, 1);
+        gamesDock->setWidget(w);
+    }
     addDockWidget(Qt::RightDockWidgetArea, gamesDock);
     connect(dbGamesList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (!item) return;
@@ -807,6 +820,8 @@ void MainWindow::loadSettings() {
         clearBookAct_->setEnabled(true);
     const QString fen = settings_.value("lastFen").toString();
     if (!fen.isEmpty()) game_->setFen(fen);
+    lastPgnPath_ = settings_.value("lastPgnPath").toString();
+    lastPgnGameIndex_ = settings_.value("lastPgnGameIndex", -1).toInt();
     boardFromGame();
     restoreGeometry(settings_.value("geometry").toByteArray());
     restoreState(settings_.value("windowState").toByteArray());
@@ -853,6 +868,8 @@ void MainWindow::saveSettings() {
     settings_.setValue("blackEngine", blackEngineCombo_->currentData().toString());
     settings_.setValue("pgnBookFile", pgnBookPath_);
     settings_.setValue("lastFen", game_->fen());
+    settings_.setValue("lastPgnPath", currentPgnPath_);
+    settings_.setValue("lastPgnGameIndex", dbGameIndex_);
     settings_.setValue("geometry", saveGeometry());
     settings_.setValue("windowState", saveState());
 }
@@ -1783,11 +1800,49 @@ void MainWindow::loadPrevDbGame() {
     refreshDbGamesList();
 }
 
+void MainWindow::restoreLastPgnDb() {
+    if (lastPgnPath_.isEmpty()) return;
+    QFileInfo fi(lastPgnPath_);
+    if (!fi.exists() || !fi.isFile()) return;
+    std::vector<arena::PgnGameInfo> games;
+    QString err;
+    if (!arena::PgnBook::listGames(lastPgnPath_, games, &err) || games.empty()) return;
+    currentPgnPath_ = lastPgnPath_;
+    dbGames_ = std::move(games);
+    dbGameIndex_ = lastPgnGameIndex_;
+    if (dbGameIndex_ < 0 || dbGameIndex_ >= (int)dbGames_.size()) dbGameIndex_ = 0;
+    QString loadErr;
+    if (!game_->loadPgn(dbGames_[dbGameIndex_].fullText, &loadErr)) {
+        dbGames_.clear();
+        dbGameIndex_ = -1;
+        currentPgnPath_.clear();
+        refreshDbGamesList();
+        return;
+    }
+    evalHistory_ = QVector<int>(game_->ply() + 1, 0);
+    game_->goToPly(game_->ply());
+    gameInProgress_ = true;
+    whiteHuman_ = true;
+    blackHuman_ = true;
+    whiteEngineId_.clear();
+    blackEngineId_.clear();
+    boardFromGame();
+    setInteractiveForTurn();
+    updateTurnIndicator();
+    refreshDbGamesList();
+    setStatusText(tr("Restored last database: game %1/%2").arg(dbGameIndex_+1).arg((int)dbGames_.size()));
+}
+
 void MainWindow::refreshDbGamesList() {
     if (!dbGamesList_) return;
     dbGamesList_->clear();
+    const QString filter = dbGamesFilter_ ? dbGamesFilter_->text().trimmed().toLower() : QString();
     for (int i = 0; i < (int)dbGames_.size(); ++i) {
         const auto& g = dbGames_[i];
+        if (!filter.isEmpty()) {
+            const QString hay = (g.white + " " + g.black + " " + g.event + " " + g.date + " " + g.result + " " + g.round).toLower();
+            if (!hay.contains(filter)) continue;
+        }
         QString label = QString::number(i + 1) + ". ";
         const QString w = g.white.isEmpty() ? "?" : g.white;
         const QString b = g.black.isEmpty() ? "?" : g.black;
