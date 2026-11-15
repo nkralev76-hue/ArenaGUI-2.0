@@ -1221,10 +1221,6 @@ void MainWindow::startEngine(EngineWorker* w) {
     if (!analysisMode_) {
         analysis_->setBoardPosition(game_->position(), game_->currentPly());
         analysis_->beginSession(w->name(), 1);
-        if (QWidget* p = analysis_->parentWidget()) {
-            while (p && !qobject_cast<QDockWidget*>(p)) p = p->parentWidget();
-            if (auto* dw = qobject_cast<QDockWidget*>(p)) dw->raise();
-        }
     }
     sendPosition(w);
     GoParams p;
