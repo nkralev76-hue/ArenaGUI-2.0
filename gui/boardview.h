@@ -48,7 +48,8 @@ public:
     void setCheckSquare(int sq);
     void setArrows(const QVector<BoardArrow>& arrows);
     void addArrow(const BoardArrow& a);
-    void clearArrows();
+    void clearArrows(); // engine/PV arrows only
+    void clearUserAnnotations();
     void setPremoving(bool on);
     void setSearchingLine(const QVector<int>& squares);
 
@@ -118,7 +119,9 @@ private:
     int animFrom_ = -1, animTo_ = -1, animColor_ = 0;
     qreal animValue_ = 0.0;
 
-    QVector<BoardArrow> arrows_;
+    QVector<BoardArrow> arrows_;      // engine/PV arrows
+    QVector<BoardArrow> userArrows_;  // user-drawn arrows
+    QHash<int, QColor> userHighlights_; // user-marked squares
     bool rightDrag_ = false;
     QPoint rightStart_;
     QPoint rightCur_;
