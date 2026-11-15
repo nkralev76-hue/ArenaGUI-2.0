@@ -964,7 +964,7 @@ void MainWindow::onPositionChanged() {
 }
 
 void MainWindow::setInteractiveForTurn() {
-    if (!gameInProgress_ || analysisMode_ || game_->finished() || !game_->isAtTip()) {
+    if (!gameInProgress_ || analysisMode_ || game_->finished()) {
         board_->setInteractive(false);
         return;
     }
