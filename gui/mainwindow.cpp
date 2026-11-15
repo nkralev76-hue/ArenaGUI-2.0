@@ -662,9 +662,16 @@ void MainWindow::buildDocks() {
         dbGamesFilter_ = new QLineEdit(w);
         dbGamesFilter_->setPlaceholderText(tr("Filter by player or year…"));
         connect(dbGamesFilter_, &QLineEdit::textChanged, this, [this]() { refreshDbGamesList(); });
+        auto* clearBtn = new QPushButton(tr("Clear"), w);
+        clearBtn->setFixedWidth(60);
+        connect(clearBtn, &QPushButton::clicked, this, [this]() { if (dbGamesFilter_) dbGamesFilter_->clear(); });
+        auto* filterRow = new QHBoxLayout();
+        filterRow->setContentsMargins(0,0,0,0);
+        filterRow->addWidget(dbGamesFilter_, 1);
+        filterRow->addWidget(clearBtn);
         dbGamesList_ = new QListWidget(w);
         dbGamesList_->setAlternatingRowColors(true);
-        lay->addWidget(dbGamesFilter_);
+        lay->addLayout(filterRow);
         lay->addWidget(dbGamesList_, 1);
         gamesDock->setWidget(w);
     }
