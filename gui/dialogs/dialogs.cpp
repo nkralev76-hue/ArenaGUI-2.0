@@ -19,6 +19,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QScrollArea>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -774,7 +775,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
                                    const QString& pgnBookPath, const QString& pgnBookInfo)
     : QDialog(parent), registry_(registry) {
     setWindowTitle(tr("Tournament"));
-    resize(640, 620);
+    resize(720, 720);
     auto* root = new QVBoxLayout(this);
 
     auto* enginesBox = new QGroupBox(tr("Participants"), this);
@@ -878,7 +879,12 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
     form->addRow(tr("PGN opening book"), bookRow);
     form->addRow(QString(), bookInfo_);
     form->addRow(tr("PGN output"), pgnRow);
-    root->addWidget(settings);
+
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidget(settings);
+    root->addWidget(scroll, 2);
 
     connect(bookBrowse, &QPushButton::clicked, this, [this]() {
         const QString start = bookFile_->text().isEmpty() ? QString() : QFileInfo(bookFile_->text()).absolutePath();
