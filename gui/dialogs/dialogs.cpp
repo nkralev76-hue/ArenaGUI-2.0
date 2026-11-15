@@ -1,5 +1,6 @@
 #include "dialogs.h"
 #include "piecepainter.h"
+#include "../pgnbook.h"
 #include "../core/chess.h"
 
 #include <QApplication>
@@ -10,6 +11,7 @@
 #include <QPainter>
 #include <QSysInfo>
 #include <QTimer>
+#include <vector>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -943,8 +945,14 @@ QString TournamentDialog::pgnBookPath() const { return bookFile_ ? bookFile_->te
 // ---------------------------------------------------------------- PGN
 PgnDialog::PgnDialog(Mode mode, QWidget* parent) : QDialog(parent), mode_(mode) {
     setWindowTitle(mode == Mode::Load ? tr("Load PGN") : tr("Save PGN"));
-    resize(640, 520);
+    resize(720, 560);
     auto* root = new QVBoxLayout(this);
+    if (mode == Mode::Load) {
+        gamesList_ = new QListWidget(this);
+        gamesList_->setMaximumHeight(140);
+        gamesList_->setVisible(false);
+        root->addWidget(gamesList_);
+    }
     editor_ = new QPlainTextEdit(this);
     editor_->setFont(QFont("Consolas", 10));
     if (mode == Mode::Load) editor_->setPlaceholderText(tr("Paste PGN here, or use “Open file”…"));
@@ -968,14 +976,65 @@ PgnDialog::PgnDialog(Mode mode, QWidget* parent) : QDialog(parent), mode_(mode) 
         }
         accept();
     });
+    if (mode == Mode::Load && gamesList_) {
+        connect(gamesList_, &QListWidget::currentRowChanged, this, [this](int row) {
+            if (row < 0 || !gamesList_->item(row)) return;
+            const QString txt = gamesList_->item(row)->data(Qt::UserRole).toString();
+            editor_->setPlainText(txt);
+        });
+    }
     connect(fileBtn, &QPushButton::clicked, this, [this]() {
         if (mode_ == Mode::Load) {
             const QString f = QFileDialog::getOpenFileName(this, tr("Open PGN"), {}, tr("PGN files (*.pgn);;All files (*)"));
             if (f.isEmpty()) return;
+            std::vector<arena::PgnGameInfo> games;
+            QString err;
+            if (arena::PgnBook::listGames(f, games, &err) && !games.empty()) {
+                filePath_ = f;
+                if (gamesList_) {
+                    gamesList_->clear();
+                    for (size_t i = 0; i < games.size(); ++i) {
+                        const auto& g = games[i];
+                        QString label = QString::number(i + 1) + ". ";
+                        const QString w = g.white.isEmpty() ? "?" : g.white;
+                        const QString b = g.black.isEmpty() ? "?" : g.black;
+                        label += w + " - " + b;
+                        if (!g.result.isEmpty()) label += "  " + g.result;
+                        if (!g.date.isEmpty()) label += "  " + g.date;
+                        auto* item = new QListWidgetItem(label);
+                        item->setData(Qt::UserRole, g.fullText);
+                        gamesList_->addItem(item);
+                    }
+                    gamesList_->setVisible(games.size() > 1);
+                    gamesList_->setCurrentRow(0);
+                    if (games.size() == 1 && gamesList_->count() > 0) {
+                        // keep visible? no, single game
+                        gamesList_->setVisible(false);
+                    }
+                }
+                if (games.size() == 1 && !games.empty()) {
+                    editor_->setPlainText(games[0].fullText);
+                } else if (gamesList_ && gamesList_->currentRow() >= 0) {
+                    // already set
+                }
+                return;
+            }
             QFile file(f);
             if (file.open(QIODevice::ReadOnly)) {
                 editor_->setPlainText(QString::fromUtf8(file.readAll()));
                 filePath_ = f;
+                if (gamesList_) gamesList_->setVisible(false);
+            } else if (!err.isEmpty()) {
+                QMessageBox::warning(this, tr("Open PGN"), err);
+            }
+        } else {
+            const QString f = QFileDialog::getSaveFileName(this, tr("Save PGN"), filePath_, tr("PGN files (*.pgn)"));
+            if (!f.isEmpty()) {
+                QFile file(f);
+                if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                    file.write(editor_->toPlainText().toUtf8());
+                    filePath_ = f;
+                }
             }
         }
     });

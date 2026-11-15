@@ -60,6 +60,16 @@ bool isResultToken(const std::string& t) {
     return t == "1-0" || t == "0-1" || t == "1/2-1/2" || t == "*";
 }
 
+QString tagValueStr(const std::string& game, const std::string& key) {
+    const std::string tag = "[" + key + " \"";
+    auto pos = game.find(tag);
+    if (pos == std::string::npos) return QString();
+    pos += tag.size();
+    auto end = game.find('"', pos);
+    if (end == std::string::npos) return QString();
+    return QString::fromUtf8(game.substr(pos, end - pos).c_str());
+}
+
 // "12.e4" / "12...c5" / "12." -> "e4" / "c5" / ""
 std::string stripMoveNumber(std::string t) {
     size_t i = 0;
@@ -135,7 +145,7 @@ bool PgnBook::loadFile(const QString& path, QString* error) {
     }
     QByteArray data = f.readAll();
     f.close();
-    if (data.startsWith("ï»¿")) data.remove(0, 3); // UTF-8 BOM
+    if (data.startsWith(QByteArray::fromHex("EFBBBF"))) data.remove(0, 3); // UTF-8 BOM
 
     entries_.clear();
     games_ = 0;
@@ -175,6 +185,36 @@ Move PgnBook::probe(const Position& pos, std::mt19937& rng) const {
         if (pick < 0) return it->move;
     }
     return range.first->move;
+}
+
+bool PgnBook::listGames(const QString& path, std::vector<PgnGameInfo>& out, QString* error) {
+    out.clear();
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (error) *error = QObject::tr("Cannot open %1").arg(path);
+        return false;
+    }
+    QByteArray data = f.readAll();
+    f.close();
+    if (data.startsWith(QByteArray::fromHex("EFBBBF"))) data.remove(0, 3);
+    const std::string text = data.toStdString();
+    auto games = splitGames(text);
+    for (const auto& g : games) {
+        PgnGameInfo info;
+        info.white = tagValueStr(g, "White");
+        info.black = tagValueStr(g, "Black");
+        info.result = tagValueStr(g, "Result");
+        info.date = tagValueStr(g, "Date");
+        info.event = tagValueStr(g, "Event");
+        info.round = tagValueStr(g, "Round");
+        info.fullText = QString::fromUtf8(g.c_str());
+        if (info.white.isEmpty() && info.black.isEmpty() && info.result.isEmpty() && info.event.isEmpty()) {
+            // try to see if it has any move content
+        }
+        out.push_back(info);
+    }
+    if (out.empty() && error) *error = QObject::tr("No games found in file");
+    return !out.empty();
 }
 
 } // namespace arena

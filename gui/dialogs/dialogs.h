@@ -177,6 +177,7 @@ private:
     Mode mode_;
     QPlainTextEdit* editor_;
     QString filePath_;
+    class QListWidget* gamesList_ = nullptr;
 };
 
 class AboutDialog : public QDialog {

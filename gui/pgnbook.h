@@ -11,6 +11,16 @@
 
 namespace arena {
 
+struct PgnGameInfo {
+    QString white;
+    QString black;
+    QString result;
+    QString date;
+    QString event;
+    QString round;
+    QString fullText; // raw game text including tags
+};
+
 class PgnBook {
 public:
     // Reads every game of the file and keeps the moves of the first bookPlies plies.
@@ -25,6 +35,9 @@ public:
     // Weighted random book move for this position; null when the position is unknown.
     Move probe(const Position& pos, std::mt19937& rng) const;
 
+    // List all games in a PGN file (for database browsing)
+    static bool listGames(const QString& path, std::vector<PgnGameInfo>& out, QString* error = nullptr);
+
     static constexpr int bookPlies = 36;
 
 private:
@@ -35,5 +48,4 @@ private:
 
     void addGame(const std::string& pgn);
 };
-
 } // namespace arena
