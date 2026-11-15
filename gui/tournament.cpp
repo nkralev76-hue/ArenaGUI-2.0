@@ -141,7 +141,14 @@ bool TournamentRunner::startNextGame() {
     if (config_.useOpeningBook && config_.bookPlies > 0) {
         for (int i = 0; i < config_.bookPlies; ++i) {
             Move bm;
-            if (config_.pgnBook && !config_.pgnBook->isEmpty())
+            if (config_.polyglotBook && config_.polyglotBook->isLoaded()) {
+                auto pm = config_.polyglotBook->findBestMoveForFen(game_->fen().toStdString());
+                if (pm.has_value()) {
+                    Move cm = game_->position().parseUci(pm->toUci());
+                    if (!cm.isNull()) bm = cm;
+                }
+            }
+            if (bm.isNull() && config_.pgnBook && !config_.pgnBook->isEmpty())
                 bm = config_.pgnBook->probe(game_->position(), rng_);
             if (bm.isNull()) bm = book_.probe(game_->position(), rng_);
             if (bm.isNull()) break;

@@ -1371,17 +1371,17 @@ bool MainWindow::tryBookMove() {
     const int ply = game_->ply();
     Move m = Move();
     QString bookLabel;
-    if (!pgnBook_.isEmpty() && game_->ply() < pgnBookPlies_) {
-        m = pgnBook_.probe(game_->position(), bookRng_);
-        if (!m.isNull()) bookLabel = tr("PGN book");
-    }
-    if (m.isNull() && polyglotBook_.isLoaded()) {
+    if (polyglotBook_.isLoaded()) {
         auto pm = polyglotBook_.findBestMoveForFen(game_->fen().toStdString());
         if (pm.has_value()) {
             std::string uci = pm->toUci();
             Move cm = game_->position().parseUci(uci);
             if (!cm.isNull()) { m = cm; bookLabel = tr("Polyglot book"); }
         }
+    }
+    if (m.isNull() && !pgnBook_.isEmpty() && game_->ply() < pgnBookPlies_) {
+        m = pgnBook_.probe(game_->position(), bookRng_);
+        if (!m.isNull()) bookLabel = tr("PGN book");
     }
     if (m.isNull()) return false;
 
@@ -2084,6 +2084,7 @@ void MainWindow::startTournament() {
     } else if (!pgnBook_.isEmpty()) {
         cfg.pgnBook = &pgnBook_;
     }
+    cfg.polyglotBook = polyglotBook_.isLoaded() ? &polyglotBook_ : nullptr;
     if (cfg.engineIds.size() < 2) {
         QMessageBox::information(this, tr("Tournament"), tr("Select at least two engines."));
         return;

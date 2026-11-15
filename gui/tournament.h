@@ -6,6 +6,7 @@
 #include "engineregistry.h"
 #include "../engine/book.h"
 #include "pgnbook.h"
+#include "polyglotbook.h"
 
 #include <QObject>
 #include <QTimer>
@@ -31,6 +32,7 @@ struct TournamentConfig {
     bool useOpeningBook = true;
     int bookPlies = 8; // opening plies (half-moves) to take from book at game start
     const PgnBook* pgnBook = nullptr; // optional user repertoire, preferred over the built-in book
+    const PolyglotBook* polyglotBook = nullptr; // optional Polyglot .bin book, highest priority
     QString pgnFile;
     int multiPv = 1;
 };
