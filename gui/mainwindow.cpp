@@ -796,7 +796,7 @@ void MainWindow::loadSettings() {
     showCoords_ = settings_.value("showCoords", true).toBool();
     showLegal_ = settings_.value("showLegal", true).toBool();
     animEnabled_ = settings_.value("animate", true).toBool();
-    soundEnabled_ = settings_.value("sound", true).toBool();
+    soundEnabled_ = settings_.value("sound", false).toBool();
     blindfold_ = settings_.value("blindfold", false).toBool();
     pieceScale_ = settings_.value("pieceScale", 100).toInt();
     board_->setShowCoordinates(showCoords_);
@@ -1203,7 +1203,6 @@ void MainWindow::onGameMoved(int ply, Move m, const QString& san) {
     setInteractiveForTurn();
     const bool capture = m.isCapture();
     if (capture) board_->setLastMove(m);
-    beep(capture ? 1 : 0);
     evalBar_->setFlipped(board_->flipped());
     moveList_->refresh();
     board_->clearArrows();
@@ -1971,7 +1970,6 @@ void MainWindow::startTournament() {
         board_->setLastMove(lastMove);
         board_->setCheckSquare(p.inCheck() ? p.king(p.stm) : -1);
         turnLabel_->setText(p.stm == WHITE ? tr("White to move") : tr("Black to move"));
-        if (!lastMove.isNull()) beep(lastMove.isCapture() ? 1 : 0);
         moveList_->refresh();
         updateOpeningLabel(tournament_ ? tournament_->currentGame() : nullptr);
         if (engineStats_) {
