@@ -1247,6 +1247,7 @@ void MainWindow::onGameMoved(int ply, Move m, const QString& san) {
     setInteractiveForTurn();
     const bool capture = m.isCapture();
     if (capture) board_->setLastMove(m);
+    beep(capture ? 1 : 0);
     evalBar_->setFlipped(board_->flipped());
     moveList_->refresh();
     board_->clearArrows();
@@ -2014,6 +2015,7 @@ void MainWindow::startTournament() {
         board_->setLastMove(lastMove);
         board_->setCheckSquare(p.inCheck() ? p.king(p.stm) : -1);
         turnLabel_->setText(p.stm == WHITE ? tr("White to move") : tr("Black to move"));
+        if (!lastMove.isNull()) beep(lastMove.isCapture() ? 1 : 0);
         moveList_->refresh();
         updateOpeningLabel(tournament_ ? tournament_->currentGame() : nullptr);
         if (engineStats_) {
