@@ -978,6 +978,7 @@ PgnDialog::PgnDialog(Mode mode, QWidget* parent) : QDialog(parent), mode_(mode) 
     });
     if (mode == Mode::Load && gamesList_) {
         connect(gamesList_, &QListWidget::currentRowChanged, this, [this](int row) {
+            selectedGameIndex_ = row;
             if (row < 0 || !gamesList_->item(row)) return;
             const QString txt = gamesList_->item(row)->data(Qt::UserRole).toString();
             editor_->setPlainText(txt);
@@ -1005,17 +1006,18 @@ PgnDialog::PgnDialog(Mode mode, QWidget* parent) : QDialog(parent), mode_(mode) 
                         item->setData(Qt::UserRole, g.fullText);
                         gamesList_->addItem(item);
                     }
-                    gamesList_->setVisible(games.size() > 1);
-                    gamesList_->setCurrentRow(0);
-                    if (games.size() == 1 && gamesList_->count() > 0) {
-                        // keep visible? no, single game
+                    if (games.size() == 1) {
                         gamesList_->setVisible(false);
+                        selectedGameIndex_ = 0;
+                        editor_->setPlainText(games[0].fullText);
+                    } else {
+                        gamesList_->setVisible(true);
+                        gamesList_->setCurrentRow(0);
+                        selectedGameIndex_ = 0;
                     }
-                }
-                if (games.size() == 1 && !games.empty()) {
+                } else {
+                    selectedGameIndex_ = 0;
                     editor_->setPlainText(games[0].fullText);
-                } else if (gamesList_ && gamesList_->currentRow() >= 0) {
-                    // already set
                 }
                 return;
             }

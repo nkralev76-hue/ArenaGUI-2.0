@@ -172,12 +172,14 @@ public:
     explicit PgnDialog(Mode mode, QWidget* parent = nullptr);
     QString text() const;
     QString filePath() const { return filePath_; }
+    int selectedGameIndex() const { return selectedGameIndex_; } // -1 if not from DB list selection
 
 private:
     Mode mode_;
     QPlainTextEdit* editor_;
     QString filePath_;
     class QListWidget* gamesList_ = nullptr;
+    int selectedGameIndex_ = -1;
 };
 
 class AboutDialog : public QDialog {

@@ -95,6 +95,8 @@ private:
     void pasteFen();
     void savePgnDialog();
     void loadPgnDialog();
+    void loadNextDbGame();
+    void loadPrevDbGame();
     void resignSide(int color);
     void offerDraw();
     void startTournament();
@@ -132,7 +134,11 @@ private:
     int goSeq_ = 0;
     bool ignoreMoves_ = false;
     QString currentPgnPath_;
+    std::vector<arena::PgnGameInfo> dbGames_;
+    int dbGameIndex_ = -1;
     int multiPv_ = 3;
+    QAction* prevGameAct_ = nullptr;
+    QAction* nextGameAct_ = nullptr;
 
     // widgets
     ClockWidget* whiteClock_ = nullptr;

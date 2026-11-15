@@ -284,6 +284,12 @@ void MainWindow::buildActions() {
     auto* savePgnAct = new QAction(tr("&Save PGN…"), this);
     savePgnAct->setShortcut(QKeySequence("Ctrl+S"));
     connect(savePgnAct, &QAction::triggered, this, &MainWindow::savePgnDialog);
+    prevGameAct_ = new QAction(tr("&Previous game in database"), this);
+    prevGameAct_->setShortcut(QKeySequence("Ctrl+Left"));
+    connect(prevGameAct_, &QAction::triggered, this, &MainWindow::loadPrevDbGame);
+    nextGameAct_ = new QAction(tr("&Next game in database"), this);
+    nextGameAct_->setShortcut(QKeySequence("Ctrl+Right"));
+    connect(nextGameAct_, &QAction::triggered, this, &MainWindow::loadNextDbGame);
     auto* quitAct = new QAction(tr("E&xit"), this);
     quitAct->setShortcut(QKeySequence::Quit);
     connect(quitAct, &QAction::triggered, this, &QWidget::close);
@@ -457,6 +463,8 @@ void MainWindow::buildMenus() {
     gameMenu->addAction(property("pasteFenAct").value<QAction*>());
     gameMenu->addAction(gameActions_.value(2));
     gameMenu->addAction(gameActions_.value(3));
+    gameMenu->addAction(prevGameAct_);
+    gameMenu->addAction(nextGameAct_);
     gameMenu->addSeparator();
     gameMenu->addAction(gameActions_.value(4));
     gameMenu->addAction(property("copyPgnAct").value<QAction*>());
@@ -1661,7 +1669,78 @@ void MainWindow::loadPgnDialog() {
     boardFromGame();
     setInteractiveForTurn();
     updateTurnIndicator();
-    setStatusText(tr("PGN loaded at final position — you can continue playing (both sides)."));
+    currentPgnPath_ = dlg.filePath();
+    dbGames_.clear();
+    dbGameIndex_ = -1;
+    if (!currentPgnPath_.isEmpty() && dlg.selectedGameIndex() >= 0) {
+        QString listErr;
+        if (arena::PgnBook::listGames(currentPgnPath_, dbGames_, &listErr) && !dbGames_.empty()) {
+            dbGameIndex_ = dlg.selectedGameIndex();
+            if (dbGameIndex_ >= (int)dbGames_.size()) dbGameIndex_ = (int)dbGames_.size() - 1;
+            setStatusText(tr("PGN loaded (game %1/%2) — you can use Next/Prev in Game menu.").arg(dbGameIndex_+1).arg((int)dbGames_.size()));
+        } else {
+            setStatusText(tr("PGN loaded at final position — you can continue playing (both sides)."));
+        }
+    } else {
+        setStatusText(tr("PGN loaded at final position — you can continue playing (both sides)."));
+    }
+}
+
+void MainWindow::loadNextDbGame() {
+    if (dbGames_.empty() || dbGameIndex_ < 0) return;
+    if (dbGameIndex_ + 1 >= (int)dbGames_.size()) {
+        setStatusText(tr("No more games in the database."));
+        return;
+    }
+    dbGameIndex_++;
+    QString err;
+    if (!game_->loadPgn(dbGames_[dbGameIndex_].fullText, &err)) {
+        QMessageBox::warning(this, tr("Load PGN"), err);
+        return;
+    }
+    evalHistory_ = QVector<int>(game_->ply() + 1, 0);
+    game_->goToPly(game_->ply());
+    stopAll();
+    gameInProgress_ = true;
+    whiteHuman_ = true;
+    blackHuman_ = true;
+    whiteEngineId_.clear();
+    blackEngineId_.clear();
+    boardFromGame();
+    setInteractiveForTurn();
+    updateTurnIndicator();
+    const auto& g = dbGames_[dbGameIndex_];
+    QString info = tr("Game %1/%2").arg(dbGameIndex_+1).arg((int)dbGames_.size());
+    if (!g.white.isEmpty() || !g.black.isEmpty()) info += QString(": %1 - %2").arg(g.white.isEmpty()?"?":g.white).arg(g.black.isEmpty()?"?":g.black);
+    setStatusText(info);
+}
+
+void MainWindow::loadPrevDbGame() {
+    if (dbGames_.empty() || dbGameIndex_ <= 0) {
+        setStatusText(tr("Already at the first game."));
+        return;
+    }
+    dbGameIndex_--;
+    QString err;
+    if (!game_->loadPgn(dbGames_[dbGameIndex_].fullText, &err)) {
+        QMessageBox::warning(this, tr("Load PGN"), err);
+        return;
+    }
+    evalHistory_ = QVector<int>(game_->ply() + 1, 0);
+    game_->goToPly(game_->ply());
+    stopAll();
+    gameInProgress_ = true;
+    whiteHuman_ = true;
+    blackHuman_ = true;
+    whiteEngineId_.clear();
+    blackEngineId_.clear();
+    boardFromGame();
+    setInteractiveForTurn();
+    updateTurnIndicator();
+    const auto& g = dbGames_[dbGameIndex_];
+    QString info = tr("Game %1/%2").arg(dbGameIndex_+1).arg((int)dbGames_.size());
+    if (!g.white.isEmpty() || !g.black.isEmpty()) info += QString(": %1 - %2").arg(g.white.isEmpty()?"?":g.white).arg(g.black.isEmpty()?"?":g.black);
+    setStatusText(info);
 }
 
 void MainWindow::beep(int kind) {
