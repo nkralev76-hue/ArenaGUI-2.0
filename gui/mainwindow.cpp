@@ -107,7 +107,7 @@ QString writeTone(const QString& name, double freq, int ms, QObject* parent) {
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), settings_("ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0 — Chess Arena");
+    setWindowTitle("ArenaGUI 2.0.3 - Chess Arena");
     zob::init();
     eval::init();
 
