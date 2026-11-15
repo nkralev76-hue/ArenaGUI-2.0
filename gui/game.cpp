@@ -169,7 +169,7 @@ QString Game::uciMoveList() const {
 }
 
 bool Game::play(Move m) {
-    if (finished() || !isAtTip()) return false;
+    if (finished()) return false;
     MoveList candidates;
     candidates.reserve(256);
     pos_.genMoves(candidates);
@@ -183,6 +183,19 @@ bool Game::play(Move m) {
     }
     if (canonical.isNull() || !pos_.isLegal(canonical)) return false;
     m = canonical;
+
+    // If this move already exists as a child, traverse to it.
+    for (auto& child : current_->children) {
+        if (child->move.from() == m.from() && child->move.to() == m.to() && child->move.promo() == m.promo()) {
+            stopClock();
+            rebuildToNode(child.get());
+            emit moved(current_->ply(), m, child->san);
+            emit positionChanged();
+            afterMove();
+            return true;
+        }
+    }
+
     const QString san = QString::fromStdString(pos_.toSan(m));
     const int movingColor = pos_.stm;
     pos_.makeMove(m);
