@@ -550,6 +550,8 @@ void MainWindow::buildMenus() {
         st.remove("syzygyPath");
         setStatusText(tr("Syzygy tablebases path cleared."));
     });
+    auto* epdAct = engineMenu->addAction(tr("EPD test suite…"));
+    connect(epdAct, &QAction::triggered, this, [this]() { EpdTestDialog(registry_, this).exec(); });
 
     auto* viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu_ = viewMenu;

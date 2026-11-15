@@ -21,6 +21,11 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QScrollArea>
+#include <QProgressBar>
+#include <QElapsedTimer>
+#include <QRegularExpression>
+#include <functional>
+#include <memory>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -1216,5 +1221,207 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);
 }
+
+
+
+// ---------------------------------------------------------------- EPD test suite
+namespace {
+struct EpdTest { QString id; QString fen; QStringList bm; QStringList am; };
+static bool parseEpdLine(const QString& line, EpdTest& out) {
+    QString s = line.trimmed();
+    if (s.isEmpty() || s.startsWith('#')) return false;
+    QStringList parts = s.split(' ', Qt::SkipEmptyParts);
+    if (parts.size() < 4) return false;
+    QString fen = parts[0] + " " + parts[1] + " " + parts[2] + " " + parts[3];
+    int idx = 4;
+    if (idx + 1 < parts.size()) {
+        bool ok1 = false, ok2 = false;
+        parts[idx].toInt(&ok1);
+        parts[idx+1].toInt(&ok2);
+        if (ok1 && ok2) { fen += " " + parts[idx] + " " + parts[idx+1]; idx += 2; }
+        else { fen += " 0 1"; }
+    } else { fen += " 0 1"; }
+    out.fen = fen;
+    QString rest;
+    if (idx < parts.size()) {
+        int pos = 0, field = 0; bool inSpace = false;
+        for (int i = 0; i < s.size() && field < idx; ++i) {
+            if (s[i].isSpace()) { if (!inSpace) inSpace = true; }
+            else { if (inSpace || i == 0) { ++field; inSpace = false; } }
+            pos = i + 1;
+        }
+        rest = s.mid(pos).trimmed();
+    }
+    const QStringList ops = rest.split(';', Qt::SkipEmptyParts);
+    for (QString op : ops) {
+        op = op.trimmed();
+        if (op.isEmpty()) continue;
+        if (op.startsWith("bm ")) out.bm = op.mid(3).trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        else if (op.startsWith("am ")) out.am = op.mid(3).trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        else if (op.startsWith("id ")) {
+            QString v = op.mid(3).trimmed();
+            if (v.startsWith('"') && v.endsWith('"') && v.size() >= 2) v = v.mid(1, v.size() - 2);
+            out.id = v;
+        }
+    }
+    return true;
+}
+} // namespace
+
+EpdTestDialog::EpdTestDialog(EngineRegistry* registry, QWidget* parent)
+    : QDialog(parent) {
+    setWindowTitle(tr("EPD Test Suite"));
+    resize(760, 560);
+    auto* root = new QVBoxLayout(this);
+    auto* top = new QHBoxLayout();
+    auto* epdEdit = new QLineEdit(this);
+    epdEdit->setPlaceholderText(tr("EPD file…"));
+    auto* browse = new QPushButton(tr("Browse…"), this);
+    auto* engCombo = new QComboBox(this);
+    if (registry) for (const auto& e : registry->engines()) engCombo->addItem(e.name, e.id);
+    auto* msBox = new QSpinBox(this);
+    msBox->setRange(100, 600000);
+    msBox->setValue(1000);
+    msBox->setSuffix(tr(" ms"));
+    auto* startBtn = new QPushButton(tr("Start"), this);
+    startBtn->setProperty("accent", true);
+    auto* stopBtn = new QPushButton(tr("Stop"), this);
+    stopBtn->setEnabled(false);
+    top->addWidget(new QLabel(tr("EPD:"), this));
+    top->addWidget(epdEdit, 1);
+    top->addWidget(browse);
+    top->addWidget(new QLabel(tr("Engine:"), this));
+    top->addWidget(engCombo);
+    top->addWidget(new QLabel(tr("Time:"), this));
+    top->addWidget(msBox);
+    top->addWidget(startBtn);
+    top->addWidget(stopBtn);
+    root->addLayout(top);
+    auto* progress = new QProgressBar(this);
+    progress->setValue(0);
+    auto* status = new QLabel(tr("Load an EPD file and press Start."), this);
+    root->addWidget(progress);
+    root->addWidget(status);
+    auto* log = new QPlainTextEdit(this);
+    log->setReadOnly(true);
+    log->setFont(QFont("Consolas", 9));
+    root->addWidget(log, 1);
+    auto* closeBtn = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    connect(closeBtn, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    root->addWidget(closeBtn);
+
+    struct RunState {
+        QVector<EpdTest> tests;
+        int idx = 0, passed = 0, failed = 0, totalMs = 0, movetime = 1000;
+        EngineWorker* engine = nullptr;
+        QElapsedTimer timer;
+        bool running = false;
+    };
+    auto st = std::make_shared<RunState>();
+    auto stopRun = [st, startBtn, stopBtn, status](const QString& why) {
+        if (st->engine) { st->engine->stop(); st->engine->quitGracefully(); st->engine->deleteLater(); st->engine = nullptr; }
+        st->running = false;
+        startBtn->setEnabled(true);
+        stopBtn->setEnabled(false);
+        if (!why.isEmpty()) status->setText(why);
+    };
+    connect(stopBtn, &QPushButton::clicked, this, [stopRun]() { stopRun(QString()); });
+    auto runNext = std::make_shared<std::function<void()>>();
+    *runNext = [this, st, log, progress, status, stopRun, runNext]() {
+        if (!st->running) return;
+        if (st->idx >= st->tests.size()) {
+            const int total = st->passed + st->failed;
+            log->appendPlainText(QString("\n== %1 ==" ).arg(tr("Done: %1/%2 passed, %3 failed, %4 ms total").arg(st->passed).arg(total).arg(st->failed).arg(st->totalMs)));
+            status->setText(tr("Done: %1 passed, %2 failed").arg(st->passed).arg(st->failed));
+            stopRun(QString());
+            return;
+        }
+        const EpdTest& t = st->tests[st->idx];
+        progress->setValue(st->idx);
+        status->setText(tr("Test %1/%2: %3").arg(st->idx + 1).arg(st->tests.size()).arg(t.id.isEmpty() ? t.fen.left(40) : t.id));
+        if (!st->engine) { stopRun(tr("No engine.")); return; }
+        st->engine->setPosition(t.fen, QString());
+        st->timer.restart();
+        GoParams gp; gp.movetime = st->movetime;
+        st->engine->go(gp);
+    };
+    connect(browse, &QPushButton::clicked, this, [this, epdEdit]() {
+        const QString f = QFileDialog::getOpenFileName(this, tr("Open EPD"), epdEdit->text(), tr("EPD (*.epd);;All (*)"));
+        if (!f.isEmpty()) epdEdit->setText(f);
+    });
+    connect(startBtn, &QPushButton::clicked, this, [this, registry, epdEdit, engCombo, msBox, log, progress, status, startBtn, stopBtn, st, stopRun, runNext]() {
+        if (st->running) return;
+        const QString path = epdEdit->text().trimmed();
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) { QMessageBox::warning(this, tr("EPD"), tr("Cannot open file.")); return; }
+        st->tests.clear();
+        while (!f.atEnd()) {
+            const QString line = QString::fromUtf8(f.readLine());
+            EpdTest t;
+            if (parseEpdLine(line, t)) st->tests.push_back(t);
+        }
+        f.close();
+        if (st->tests.isEmpty()) { QMessageBox::warning(this, tr("EPD"), tr("No valid EPD tests found.")); return; }
+        if (!registry || engCombo->count() == 0) { QMessageBox::warning(this, tr("EPD"), tr("No engine configured.")); return; }
+        const QString engId = engCombo->currentData().toString();
+        const EngineProfile* prof = registry->find(engId);
+        if (!prof) { QMessageBox::warning(this, tr("EPD"), tr("Engine not found.")); return; }
+        st->idx = 0; st->passed = 0; st->failed = 0; st->totalMs = 0; st->movetime = msBox->value(); st->running = true;
+        progress->setRange(0, st->tests.size());
+        progress->setValue(0);
+        log->clear();
+        log->appendPlainText(tr("Running %1 tests with %2 (%3 ms)…").arg(st->tests.size()).arg(prof->name).arg(st->movetime));
+        st->engine = new EngineWorker(*prof, this);
+        st->engine->setLogging(false);
+        connect(st->engine, &EngineWorker::engineDied, this, [stopRun](const QString& r) { stopRun(tr("Engine died: %1").arg(r)); });
+        connect(st->engine, &EngineWorker::bestMove, this, [this, st, log, stopRun, runNext](const QString& move, const QString&) {
+            if (!st->running || st->idx >= st->tests.size()) return;
+            const int elapsed = (int)st->timer.elapsed();
+            st->totalMs += elapsed;
+            const EpdTest& t = st->tests[st->idx];
+            bool ok = true;
+            QString reason;
+            if (!t.bm.isEmpty() || !t.am.isEmpty()) {
+                arena::Position pos;
+                if (pos.setFen(t.fen.toStdString())) {
+                    const QString bestUci = move.trimmed();
+                    QSet<QString> bmUci, amUci;
+                    auto addMove = [&](const QString& tok, QSet<QString>& set) {
+                        const QString s = tok.trimmed();
+                        if (s.isEmpty()) return;
+                        // treat as UCI if looks like uci (e.g. e2e4, e7e8q)
+                        if (s.length() >= 4 && s.length() <= 5 && s[0].isLetter() && s[1].isDigit() && s[2].isLetter() && s[3].isDigit()) {
+                            set.insert(s.toLower());
+                            return;
+                        }
+                        arena::Move m = pos.parseSan(s.toStdString());
+                        if (!m.isNull()) set.insert(QString::fromStdString(pos.uciMove(m)));
+                        else set.insert(s.toLower()); // fallback: compare as-is
+                    };
+                    for (const QString& san : t.bm) addMove(san, bmUci);
+                    for (const QString& san : t.am) addMove(san, amUci);
+                    if (!t.bm.isEmpty() && !bmUci.contains(bestUci.toLower())) { ok = false; reason = tr("expected one of: %1").arg(t.bm.join(", ")); }
+                    if (!t.am.isEmpty() && amUci.contains(bestUci.toLower())) { ok = false; reason = tr("played avoid-move %1").arg(bestUci); }
+                } else { ok = false; reason = tr("invalid FEN"); }
+            }
+            const QString label = t.id.isEmpty() ? QString::number(st->idx + 1) : t.id;
+            if (ok) { ++st->passed; log->appendPlainText(tr("[OK]   %1  best=%2  (%3 ms)").arg(label, move, QString::number(elapsed))); }
+            else { ++st->failed; log->appendPlainText(tr("[FAIL] %1  best=%2  — %3 (%4 ms)").arg(label, move, reason, QString::number(elapsed))); }
+            ++st->idx;
+            QTimer::singleShot(0, this, *runNext);
+        });
+        QString err;
+        if (!st->engine->start(&err)) {
+            QMessageBox::warning(this, tr("EPD"), tr("Failed to start engine: %1").arg(err));
+            st->engine->deleteLater(); st->engine = nullptr; st->running = false;
+            startBtn->setEnabled(true); stopBtn->setEnabled(false);
+            return;
+        }
+        startBtn->setEnabled(false);
+        stopBtn->setEnabled(true);
+        connect(st->engine, &EngineWorker::ready, this, [runNext, st]() { if (st->running && st->idx == 0) (*runNext)(); }, Qt::SingleShotConnection);
+    });
+}
+
 
 } // namespace arena

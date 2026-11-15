@@ -188,4 +188,11 @@ public:
     explicit AboutDialog(QWidget* parent = nullptr);
 };
 
+
+class EpdTestDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit EpdTestDialog(EngineRegistry* registry, QWidget* parent = nullptr);
+};
+
 } // namespace arena
