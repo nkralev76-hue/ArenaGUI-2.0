@@ -19,6 +19,7 @@ class QLabel;
 class QComboBox;
 class QSpinBox;
 class QTabWidget;
+class QListWidget;
 class QDockWidget;
 class QToolBar;
 class QAction;
@@ -102,6 +103,7 @@ private:
     void startTournament();
     void stopTournament();
     void refreshStandings();
+    void refreshDbGamesList();
     void updateArrowFromPv(const QVector<Move>& pv);
     void clearAnalysisArrows();
     void beep(int kind);
@@ -151,6 +153,7 @@ private:
     QTabWidget* tabs_ = nullptr;
     MoveListWidget* moveList_ = nullptr;
     AnalysisPanel* analysis_ = nullptr;
+    QListWidget* dbGamesList_ = nullptr;
     EvalGraphWidget* evalGraph_ = nullptr;
     CapturedPiecesWidget* captured_ = nullptr;
     EngineStatsWidget* engineStats_ = nullptr;

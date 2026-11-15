@@ -34,6 +34,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QListWidget>
 #include <QTableWidget>
 #include <QTimer>
 #include <QToolBar>
@@ -649,6 +650,41 @@ void MainWindow::buildDocks() {
     addDockWidget(Qt::RightDockWidgetArea, analysisDock);
     connect(analysis_, &AnalysisPanel::pvHovered, this, &MainWindow::updateArrowFromPv);
 
+    auto* gamesDock = new QDockWidget(tr("GAMES"), this);
+    gamesDock->setObjectName("gamesDock");
+    dbGamesList_ = new QListWidget(gamesDock);
+    dbGamesList_->setAlternatingRowColors(true);
+    gamesDock->setWidget(dbGamesList_);
+    addDockWidget(Qt::RightDockWidgetArea, gamesDock);
+    connect(dbGamesList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (!item) return;
+        const int idx = item->data(Qt::UserRole).toInt();
+        if (idx < 0 || idx >= (int)dbGames_.size()) return;
+        if (idx == dbGameIndex_) return;
+        dbGameIndex_ = idx;
+        QString err;
+        if (!game_->loadPgn(dbGames_[dbGameIndex_].fullText, &err)) {
+            QMessageBox::warning(this, tr("Load PGN"), err);
+            return;
+        }
+        evalHistory_ = QVector<int>(game_->ply() + 1, 0);
+        game_->goToPly(game_->ply());
+        stopAll();
+        gameInProgress_ = true;
+        whiteHuman_ = true;
+        blackHuman_ = true;
+        whiteEngineId_.clear();
+        blackEngineId_.clear();
+        boardFromGame();
+        setInteractiveForTurn();
+        updateTurnIndicator();
+        const auto& g = dbGames_[dbGameIndex_];
+        QString info = tr("Game %1/%2").arg(dbGameIndex_+1).arg((int)dbGames_.size());
+        if (!g.white.isEmpty() || !g.black.isEmpty()) info += QString(": %1 - %2").arg(g.white.isEmpty()?"?":g.white).arg(g.black.isEmpty()?"?":g.black);
+        setStatusText(info);
+        refreshDbGamesList();
+    });
+
     auto* tabDock = new QDockWidget(tr("TOURNAMENT"), this);
     tabDock->setObjectName("tabDock");
     auto* tourWidget = new QWidget(tabDock);
@@ -690,14 +726,15 @@ void MainWindow::buildDocks() {
 
     setTabPosition(Qt::RightDockWidgetArea, QTabWidget::North);
     tabifyDockWidget(moveDock, analysisDock);
-    tabifyDockWidget(analysisDock, tabDock);
+    tabifyDockWidget(analysisDock, gamesDock);
+    tabifyDockWidget(gamesDock, tabDock);
     moveDock->raise();
     resizeDocks({moveDock}, {320}, Qt::Horizontal);
 
     // Closed panels must be reachable again: every dock gets a View menu entry.
     if (viewMenu_) {
         viewMenu_->addSeparator();
-        for (QDockWidget* dock : {engineDock, moveDock, analysisDock, tabDock}) {
+        for (QDockWidget* dock : {engineDock, moveDock, analysisDock, gamesDock, tabDock}) {
             QAction* act = dock->toggleViewAction();
             act->setText(dock->windowTitle());
             viewMenu_->addAction(act);
@@ -1678,12 +1715,14 @@ void MainWindow::loadPgnDialog() {
             dbGameIndex_ = dlg.selectedGameIndex();
             if (dbGameIndex_ >= (int)dbGames_.size()) dbGameIndex_ = (int)dbGames_.size() - 1;
             setStatusText(tr("PGN loaded (game %1/%2) — you can use Next/Prev in Game menu.").arg(dbGameIndex_+1).arg((int)dbGames_.size()));
+            refreshDbGamesList();
         } else {
             setStatusText(tr("PGN loaded at final position — you can continue playing (both sides)."));
         }
     } else {
         setStatusText(tr("PGN loaded at final position — you can continue playing (both sides)."));
     }
+    refreshDbGamesList();
 }
 
 void MainWindow::loadNextDbGame() {
@@ -1741,6 +1780,28 @@ void MainWindow::loadPrevDbGame() {
     QString info = tr("Game %1/%2").arg(dbGameIndex_+1).arg((int)dbGames_.size());
     if (!g.white.isEmpty() || !g.black.isEmpty()) info += QString(": %1 - %2").arg(g.white.isEmpty()?"?":g.white).arg(g.black.isEmpty()?"?":g.black);
     setStatusText(info);
+    refreshDbGamesList();
+}
+
+void MainWindow::refreshDbGamesList() {
+    if (!dbGamesList_) return;
+    dbGamesList_->clear();
+    for (int i = 0; i < (int)dbGames_.size(); ++i) {
+        const auto& g = dbGames_[i];
+        QString label = QString::number(i + 1) + ". ";
+        const QString w = g.white.isEmpty() ? "?" : g.white;
+        const QString b = g.black.isEmpty() ? "?" : g.black;
+        label += w + " - " + b;
+        if (!g.result.isEmpty()) label += "  " + g.result;
+        if (!g.date.isEmpty()) label += "  " + g.date;
+        auto* item = new QListWidgetItem(label);
+        item->setData(Qt::UserRole, i);
+        if (i == dbGameIndex_) {
+            item->setBackground(QColor(224, 169, 74, 70));
+            item->setForeground(QColor("#ffe4b0"));
+        }
+        dbGamesList_->addItem(item);
+    }
 }
 
 void MainWindow::beep(int kind) {
