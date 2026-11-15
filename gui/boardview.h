@@ -41,6 +41,8 @@ public:
     void setBlindfold(bool on);
     bool blindfold() const { return blindfold_; }
     void setPieceSetScale(qreal s);
+    void setBoardScale(int pct);
+    int boardScale() const { return boardScale_; }
     void setBoardOpacity(qreal o);
 
     void animateMove(Move m, int movedColor);
@@ -53,7 +55,7 @@ public:
     void setPremoving(bool on);
     void setSearchingLine(const QVector<int>& squares);
 
-    QSize sizeHint() const override { return QSize(720, 720); }
+    QSize sizeHint() const override { int s = 720 * boardScale_ / 100; return QSize(s, s); }
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int w) const override { return w; }
     QRect squareRect(int sq) const;
@@ -69,6 +71,7 @@ signals:
     void selectionChanged(int sq);
     void arrowDrawn(arena::BoardArrow arrow);
     void arrowsCleared();
+    void boardContextMenuRequested(const QPoint& globalPos);
 
 protected:
     void paintEvent(QPaintEvent* e) override;
@@ -104,6 +107,7 @@ private:
     int humanSide_ = -1;
     qreal pieceScale_ = 1.0;
     qreal boardOpacity_ = 1.0;
+    int boardScale_ = 100;
 
     int selected_ = -1;
     int hover_ = -1;

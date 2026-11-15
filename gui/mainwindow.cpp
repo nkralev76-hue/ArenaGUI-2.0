@@ -38,6 +38,7 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <QToolBar>
+#include <QMenu>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -219,6 +220,20 @@ void MainWindow::buildUi() {
     statusBar()->addWidget(statusLabel_, 1);
 
     connect(board_, &BoardView::moveRequested, this, &MainWindow::onBoardMove);
+    connect(board_, &BoardView::boardContextMenuRequested, this, [this](const QPoint& pos) {
+        QMenu menu(this);
+        QAction* flipAct = menu.addAction(tr("Flip board"));
+        QAction* copyFenAct = menu.addAction(tr("Copy FEN"));
+        QAction* copyPgnAct = menu.addAction(tr("Copy PGN"));
+        menu.addSeparator();
+        QAction* clearArrowsAct = menu.addAction(tr("Clear drawn arrows/highlights"));
+        QAction* chosen = menu.exec(pos);
+        if (!chosen) return;
+        if (chosen == flipAct) { board_->setFlipped(!board_->flipped()); }
+        else if (chosen == copyFenAct) { QApplication::clipboard()->setText(game_->fen()); setStatusText(tr("FEN copied.")); }
+        else if (chosen == copyPgnAct) { QApplication::clipboard()->setText(game_->pgn()); setStatusText(tr("PGN copied to clipboard.")); }
+        else if (chosen == clearArrowsAct) { board_->clearUserAnnotations(); board_->clearArrows(); }
+    });
     connect(board_, &BoardView::selectionChanged, this, [this](int) {});
 }
 
