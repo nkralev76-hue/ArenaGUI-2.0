@@ -715,6 +715,60 @@ void MainWindow::buildDocks() {
         filterRow->addWidget(clearBtn);
         dbGamesList_ = new QListWidget(w);
         dbGamesList_->setAlternatingRowColors(true);
+        dbGamesList_->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(dbGamesList_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+            if (!dbGamesList_) return;
+            QListWidgetItem* item = dbGamesList_->itemAt(pos);
+            if (!item) return;
+            const int idx = item->data(Qt::UserRole).toInt();
+            if (idx < 0 || idx >= (int)dbGames_.size()) return;
+            QMenu menu(this);
+            QAction* copyAct = menu.addAction(tr("Copy game PGN"));
+            QAction* saveBackAct = menu.addAction(tr("Save current game to this slot in database"));
+            saveBackAct->setEnabled(idx == dbGameIndex_ && !currentPgnPath_.isEmpty() && game_);
+            QAction* chosen = menu.exec(dbGamesList_->viewport()->mapToGlobal(pos));
+            if (!chosen) return;
+            if (chosen == copyAct) {
+                QApplication::clipboard()->setText(dbGames_[idx].fullText);
+                setStatusText(tr("Game PGN copied to clipboard."));
+            } else if (chosen == saveBackAct) {
+                // save current game_ PGN back into dbGames_[idx] and rewrite file
+                if (idx != dbGameIndex_ || currentPgnPath_.isEmpty() || !game_) return;
+                const QString newPgn = game_->pgn();
+                dbGames_[idx].fullText = newPgn;
+                // rebuild file: join all game texts
+                QString out;
+                for (size_t i = 0; i < dbGames_.size(); ++i) {
+                    QString t = dbGames_[i].fullText;
+                    if (!t.endsWith("\n")) t += "\n";
+                    out += t;
+                    if (i + 1 < dbGames_.size()) out += "\n";
+                }
+                QFile f(currentPgnPath_);
+                if (!f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+                    setStatusText(tr("Failed to save database: %1").arg(f.errorString()));
+                    return;
+                }
+                f.write(out.toUtf8());
+                f.close();
+                // update info fields roughly by re-parsing tags from newPgn? minimal: keep display but maybe refresh list
+                // try to update basic tags
+                {
+                    arena::Position tmp; QString err;
+                    // reload info for this game only by simple tag extraction? easier: reload list metadata for this entry
+                }
+                // refresh list labels by reloading metadata for all games (cheap enough)
+                {
+                    std::vector<arena::PgnGameInfo> fresh;
+                    QString err2;
+                    if (arena::PgnBook::listGames(currentPgnPath_, fresh, &err2) && (int)fresh.size() == (int)dbGames_.size()) {
+                        dbGames_ = std::move(fresh);
+                    }
+                }
+                refreshDbGamesList();
+                setStatusText(tr("Current game saved to database."));
+            }
+        });
         lay->addLayout(filterRow);
         lay->addWidget(dbGamesList_, 1);
         gamesDock->setWidget(w);
