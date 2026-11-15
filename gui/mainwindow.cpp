@@ -535,6 +535,26 @@ void MainWindow::buildMenus() {
         }
     });
     engineMenu->addSeparator();
+    auto* polyLoadAct = engineMenu->addAction(tr("Load Polyglot book (.bin)…"));
+    connect(polyLoadAct, &QAction::triggered, this, [this]() {
+        const QString start = polyglotBookPath_.isEmpty() ? QString() : QFileInfo(polyglotBookPath_).absolutePath();
+        const QString path = QFileDialog::getOpenFileName(this, tr("Load Polyglot book"), start, tr("Polyglot book (*.bin);;All files (*)"));
+        if (path.isEmpty()) return;
+        std::string err;
+        if (polyglotBook_.loadFile(path.toStdString(), &err)) {
+            polyglotBookPath_ = path;
+            setStatusText(tr("Polyglot book loaded: %1 (%2 entries).").arg(QFileInfo(path).fileName()).arg((qulonglong)polyglotBook_.entryCount()));
+        } else {
+            setStatusText(tr("Polyglot book failed: %1").arg(QString::fromStdString(err)));
+        }
+    });
+    auto* polyClearAct = engineMenu->addAction(tr("Clear Polyglot book"));
+    connect(polyClearAct, &QAction::triggered, this, [this]() {
+        polyglotBook_.clear();
+        polyglotBookPath_.clear();
+        setStatusText(tr("Polyglot book cleared."));
+    });
+    engineMenu->addSeparator();
     auto* tbAct = engineMenu->addAction(tr("Syzygy tablebases path…"));
     connect(tbAct, &QAction::triggered, this, [this]() {
         QSettings st("ArenaGUI", "ArenaGUI");
@@ -927,6 +947,12 @@ void MainWindow::loadSettings() {
     pgnBookPath_ = settings_.value("pgnBookFile").toString();
     if (!pgnBookPath_.isEmpty() && pgnBook_.loadFile(pgnBookPath_, pgnBookPlies_) && clearBookAct_)
         clearBookAct_->setEnabled(true);
+    polyglotBookPath_ = settings_.value("polyglotBookFile").toString();
+    if (!polyglotBookPath_.isEmpty()) {
+        std::string err;
+        if (polyglotBook_.loadFile(polyglotBookPath_.toStdString(), &err)) { /* loaded */ }
+        else { polyglotBookPath_.clear(); }
+    }
     const QString fen = settings_.value("lastFen").toString();
     if (!fen.isEmpty()) game_->setFen(fen);
     lastPgnPath_ = settings_.value("lastPgnPath").toString();
@@ -977,6 +1003,7 @@ void MainWindow::saveSettings() {
     settings_.setValue("blackEngine", blackEngineCombo_->currentData().toString());
     settings_.setValue("pgnBookFile", pgnBookPath_);
     settings_.setValue("pgnBookPlies", pgnBookPlies_);
+    settings_.setValue("polyglotBookFile", polyglotBookPath_);
     settings_.setValue("lastFen", game_->fen());
     settings_.setValue("lastPgnPath", currentPgnPath_);
     settings_.setValue("lastPgnGameIndex", dbGameIndex_);
@@ -1336,19 +1363,31 @@ void MainWindow::maybeStartEngine() {
     startEngine(w);
 }
 
-// Plays a move from the user's own PGN repertoire instead of searching.
+// Plays a move from the user's own PGN repertoire or Polyglot book instead of searching.
 bool MainWindow::tryBookMove() {
-    if (pgnBook_.isEmpty() || bookMovePending_) return false;
+    if (bookMovePending_) return false;
     if (game_->currentPly() != game_->ply()) return false;
-    if (game_->ply() >= pgnBookPlies_) return false;
-    const Move m = pgnBook_.probe(game_->position(), bookRng_);
-    if (m.isNull()) return false;
     const int side = game_->position().stm;
     const int ply = game_->ply();
+    Move m = Move();
+    QString bookLabel;
+    if (!pgnBook_.isEmpty() && game_->ply() < pgnBookPlies_) {
+        m = pgnBook_.probe(game_->position(), bookRng_);
+        if (!m.isNull()) bookLabel = tr("PGN book");
+    }
+    if (m.isNull() && polyglotBook_.isLoaded()) {
+        auto pm = polyglotBook_.findBestMoveForFen(game_->fen().toStdString());
+        if (pm.has_value()) {
+            std::string uci = pm->toUci();
+            Move cm = game_->position().parseUci(uci);
+            if (!cm.isNull()) { m = cm; bookLabel = tr("Polyglot book"); }
+        }
+    }
+    if (m.isNull()) return false;
 
     bookMovePending_ = true;
     EngineWorker* mover = side == WHITE ? whiteEngine_ : blackEngine_;
-    setStatusText(tr("%1 plays a move from your PGN book").arg(mover ? mover->name() : tr("Engine")));
+    setStatusText(tr("%1 plays a move from %2").arg(mover ? mover->name() : tr("Engine"), bookLabel));
     QTimer::singleShot(180, this, [this, m, ply]() {
         bookMovePending_ = false;
         if (!gameInProgress_ || game_->finished() || game_->ply() != ply) return;

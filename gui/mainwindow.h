@@ -8,6 +8,7 @@
 #include "panels.h"
 #include "tournament.h"
 #include "pgnbook.h"
+#include "polyglotbook.h"
 #include "theme.h"
 
 #include <QMainWindow>
@@ -199,6 +200,8 @@ private:
     PgnBook tournamentBook_; // book chosen inside the tournament dialog
     QString tournamentBookPath_;
     QString pgnBookPath_;
+    PolyglotBook polyglotBook_;
+    QString polyglotBookPath_;
     int pgnBookPlies_ = PgnBook::bookPlies;
     std::mt19937 bookRng_{std::random_device{}()};
     bool bookMovePending_ = false;
