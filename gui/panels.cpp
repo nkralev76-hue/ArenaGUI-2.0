@@ -18,6 +18,7 @@
 #include <QPushButton>
 #include <QApplication>
 #include <QClipboard>
+#include <QDebug>
 #include <algorithm>
 #include <functional>
 
@@ -516,7 +517,8 @@ void AnalysisPanel::addInfo(const EngineInfo& info) {
 
     Position pos = pos_;
     l.san.clear();
-    for (Move m : info.pv) {
+    for (int k = 0; k < info.pv.size(); ++k) {
+        const Move m = info.pv[k];
         MoveList moves;
         pos.genMoves(moves);
         bool found = false;
@@ -538,6 +540,13 @@ void AnalysisPanel::addInfo(const EngineInfo& info) {
             }
         }
         if (!found) {
+            // An illegal first move means this line was computed for a different
+            // position (e.g. a ponder search); showing it would only confuse.
+            if (k == 0) {
+                qDebug() << "[pv] dropped line, first move" << QString::fromStdString(m.uci())
+                         << "illegal in panel position" << QString::fromStdString(pos_.fen());
+                return;
+            }
             l.san.push_back(QString::fromStdString(m.uci()));
             break;
         }

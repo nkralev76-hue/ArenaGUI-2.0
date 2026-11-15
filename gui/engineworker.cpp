@@ -262,7 +262,7 @@ void EngineWorker::handleLine(const QString& line) {
                 const QString tb = QSettings("ArenaGUI", "ArenaGUI").value("syzygyPath").toString().trimmed();
                 if (!tb.isEmpty()) setOption("SyzygyPath", tb);
             }
-            if (profile_.ownBook) setOption("OwnBook", true);
+            if (profile_.ownBook && supportsOption("OwnBook")) setOption("OwnBook", true);
             if (supportsOption("Ponder")) setOption("Ponder", profile_.ponder);
             sendUciNewGame();
             send("isready");

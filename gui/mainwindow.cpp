@@ -1293,8 +1293,14 @@ void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QStrin
                 if (fromEngine) analysis_->appendRaw(t);
             });
             connect(whiteEngine_, &EngineWorker::info, this, [this](const EngineInfo& i) {
+                // Only the engine searching the *current* position may update the PV list
+                // and the eval bar. A pondering engine searches a future position (after
+                // the opponent's predicted reply), so mixing its lines in produced a PV
+                // that alternated between White's and Black's moves.
+                if (analysisMode_ || !whiteEngine_ || whiteEngine_->isPondering()) return;
+                if (pendingEngineSide_ != WHITE) return;
                 if (i.multipv == 1) updateEvalFromInfo(WHITE, i);
-                if (!analysisMode_) analysis_->addInfo(i);
+                analysis_->addInfo(i);
             });
             connect(whiteEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString& p) {
                 handleEngineBestMove(WHITE, m, p);
@@ -1315,8 +1321,10 @@ void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QStrin
                 if (fromEngine) analysis_->appendRaw(t);
             });
             connect(blackEngine_, &EngineWorker::info, this, [this](const EngineInfo& i) {
+                if (analysisMode_ || !blackEngine_ || blackEngine_->isPondering()) return;
+                if (pendingEngineSide_ != BLACK) return;
                 if (i.multipv == 1) updateEvalFromInfo(BLACK, i);
-                if (!analysisMode_) analysis_->addInfo(i);
+                analysis_->addInfo(i);
             });
             connect(blackEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString& p) {
                 handleEngineBestMove(BLACK, m, p);
@@ -1379,6 +1387,13 @@ void MainWindow::onGameMoved(int ply, Move m, const QString& san) {
                 qDebug() << "[ponder] hit, searching=" << w->isSearching() << "ready=" << w->isReady();
                 if (w->isSearching()) {
                     // Continue the same ponder search; do not send a new position/go.
+                    // The predicted move was played, so from now on the search covers the
+                    // current position: rebase the PV panel, otherwise the engine's PV is
+                    // converted to SAN against the stale position and shows nonsense.
+                    if (!analysisMode_) {
+                        analysis_->setBoardPosition(game_->position(), game_->currentPly());
+                        analysis_->beginSession(w->name(), 1);
+                    }
                     w->ponderHit();
                     setStatusText(tr("%1: ponder hit - thinking...").arg(w->name()));
                     QTimer::singleShot(45000, this, [this, stm, seq]() {
