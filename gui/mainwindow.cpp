@@ -18,6 +18,7 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
+#include <QInputDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -505,6 +506,24 @@ void MainWindow::buildMenus() {
     clearBookAct_ = engineMenu->addAction(tr("Clear opening book"));
     clearBookAct_->setEnabled(false);
     connect(clearBookAct_, &QAction::triggered, this, &MainWindow::clearPgnBook);
+    auto* bookDepthAct = engineMenu->addAction(tr("Opening book depth…"));
+    connect(bookDepthAct, &QAction::triggered, this, [this]() {
+        bool ok = false;
+        const int d = QInputDialog::getInt(this, tr("Opening book depth"), tr("Maximum plies to read from each PGN game:"), pgnBookPlies_, 1, 200, 1, &ok);
+        if (!ok) return;
+        pgnBookPlies_ = d;
+        settings_.setValue("pgnBookPlies", pgnBookPlies_);
+        if (!pgnBookPath_.isEmpty()) {
+            QString err;
+            if (pgnBook_.loadFile(pgnBookPath_, pgnBookPlies_, &err)) {
+                setStatusText(tr("Opening book reloaded (%1 games, %2 moves, depth %3 plies).").arg(pgnBook_.gameCount()).arg(pgnBook_.entryCount()).arg(pgnBookPlies_));
+            } else {
+                setStatusText(tr("Opening book reload failed: %1").arg(err.isEmpty() ? tr("no positions found") : err));
+            }
+        } else {
+            setStatusText(tr("Opening book depth set to %1 plies.").arg(pgnBookPlies_));
+        }
+    });
     engineMenu->addSeparator();
     auto* tbAct = engineMenu->addAction(tr("Syzygy tablebases path…"));
     connect(tbAct, &QAction::triggered, this, [this]() {
@@ -837,8 +856,10 @@ void MainWindow::loadSettings() {
     whiteEngineId_ = settings_.value("whiteEngine").toString();
     blackEngineId_ = settings_.value("blackEngine").toString();
     refreshEngineCombos();
+    pgnBookPlies_ = settings_.value("pgnBookPlies", PgnBook::bookPlies).toInt();
+    if (pgnBookPlies_ < 1) pgnBookPlies_ = PgnBook::bookPlies;
     pgnBookPath_ = settings_.value("pgnBookFile").toString();
-    if (!pgnBookPath_.isEmpty() && pgnBook_.loadFile(pgnBookPath_) && clearBookAct_)
+    if (!pgnBookPath_.isEmpty() && pgnBook_.loadFile(pgnBookPath_, pgnBookPlies_) && clearBookAct_)
         clearBookAct_->setEnabled(true);
     const QString fen = settings_.value("lastFen").toString();
     if (!fen.isEmpty()) game_->setFen(fen);
@@ -889,6 +910,7 @@ void MainWindow::saveSettings() {
     settings_.setValue("whiteEngine", whiteEngineCombo_->currentData().toString());
     settings_.setValue("blackEngine", blackEngineCombo_->currentData().toString());
     settings_.setValue("pgnBookFile", pgnBookPath_);
+    settings_.setValue("pgnBookPlies", pgnBookPlies_);
     settings_.setValue("lastFen", game_->fen());
     settings_.setValue("lastPgnPath", currentPgnPath_);
     settings_.setValue("lastPgnGameIndex", dbGameIndex_);
@@ -1274,7 +1296,7 @@ void MainWindow::choosePgnBook() {
                                                       tr("PGN files (*.pgn);;All files (*)"));
     if (path.isEmpty()) return;
     QString err;
-    const bool loaded = pgnBook_.loadFile(path, &err);
+    const bool loaded = pgnBook_.loadFile(path, pgnBookPlies_, &err);
     if (!loaded) {
         pgnBook_.clear();
         if (clearBookAct_) clearBookAct_->setEnabled(false);
@@ -1944,7 +1966,7 @@ void MainWindow::startTournament() {
         cfg.pgnBook = nullptr;
     } else if (!chosen.isEmpty() && chosen != pgnBookPath_) {
         QString err;
-        if (!tournamentBook_.loadFile(chosen, &err)) {
+        if (!tournamentBook_.loadFile(chosen, pgnBookPlies_, &err)) {
             tournamentBook_.clear();
             QMessageBox::warning(this, tr("Tournament book"),
                                  err.isEmpty() ? tr("No games could be read from this file.") : err);

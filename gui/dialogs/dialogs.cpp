@@ -888,7 +888,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
         // Load to validate and show info (actual book used is the global one set by MainWindow).
         PgnBook probe;
         QString err;
-        if (!probe.loadFile(path, &err)) {
+        if (!probe.loadFile(path, arena::PgnBook::bookPlies, &err)) {
             QMessageBox::warning(this, tr("PGN opening book"),
                                  err.isEmpty() ? tr("No games could be read from this file.") : err);
             return;

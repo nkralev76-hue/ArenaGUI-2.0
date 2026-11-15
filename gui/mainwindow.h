@@ -199,6 +199,7 @@ private:
     PgnBook tournamentBook_; // book chosen inside the tournament dialog
     QString tournamentBookPath_;
     QString pgnBookPath_;
+    int pgnBookPlies_ = PgnBook::bookPlies;
     std::mt19937 bookRng_{std::random_device{}()};
     bool bookMovePending_ = false;
 };

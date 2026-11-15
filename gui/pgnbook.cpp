@@ -105,7 +105,7 @@ void PgnBook::clear() {
     games_ = 0;
 }
 
-void PgnBook::addGame(const std::string& pgn) {
+void PgnBook::addGame(const std::string& pgn, int maxPlies) {
     Position pos;
     const std::string fen = startFenFromTags(pgn);
     if (fen.empty()) pos.setStartPos();
@@ -120,7 +120,7 @@ void PgnBook::addGame(const std::string& pgn) {
     std::string token;
     int ply = 0;
     bool played = false;
-    while (ply < bookPlies && (ss >> token)) {
+    while (ply < maxPlies && (ss >> token)) {
         if (isResultToken(token)) continue;
         token = stripMoveNumber(token);
         if (token.empty()) continue;
@@ -137,7 +137,7 @@ void PgnBook::addGame(const std::string& pgn) {
     if (played) ++games_;
 }
 
-bool PgnBook::loadFile(const QString& path, QString* error) {
+bool PgnBook::loadFile(const QString& path, int maxPlies, QString* error) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
         if (error) *error = QObject::tr("Cannot open %1").arg(path);
@@ -150,8 +150,9 @@ bool PgnBook::loadFile(const QString& path, QString* error) {
     entries_.clear();
     games_ = 0;
     path_ = path;
+    maxPlies_ = maxPlies;
     const std::string text = data.toStdString();
-    for (const std::string& game : splitGames(text)) addGame(game);
+    for (const std::string& game : splitGames(text)) addGame(game, maxPlies);
 
     std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) {
         if (a.hash != b.hash) return a.hash < b.hash;
