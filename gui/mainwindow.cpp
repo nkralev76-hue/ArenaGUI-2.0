@@ -516,12 +516,22 @@ void MainWindow::buildMenus() {
         if (!pgnBookPath_.isEmpty()) {
             QString err;
             if (pgnBook_.loadFile(pgnBookPath_, pgnBookPlies_, &err)) {
-                setStatusText(tr("Opening book reloaded (%1 games, %2 moves, depth %3 plies).").arg(pgnBook_.gameCount()).arg(pgnBook_.entryCount()).arg(pgnBookPlies_));
+                setStatusText(tr("PGN book reloaded: %1 — %2 games, %3 positions (depth %4 plies).").arg(QFileInfo(pgnBookPath_).fileName()).arg(pgnBook_.gameCount()).arg(pgnBook_.entryCount()).arg(pgnBookPlies_));
             } else {
                 setStatusText(tr("Opening book reload failed: %1").arg(err.isEmpty() ? tr("no positions found") : err));
             }
         } else {
             setStatusText(tr("Opening book depth set to %1 plies.").arg(pgnBookPlies_));
+        }
+    });
+    auto* bookReloadAct = engineMenu->addAction(tr("Reload opening book"));
+    connect(bookReloadAct, &QAction::triggered, this, [this]() {
+        if (pgnBookPath_.isEmpty()) { setStatusText(tr("No opening book loaded.")); return; }
+        QString err;
+        if (pgnBook_.loadFile(pgnBookPath_, pgnBookPlies_, &err)) {
+            setStatusText(tr("PGN book reloaded: %1 — %2 games, %3 positions (depth %4 plies).").arg(QFileInfo(pgnBookPath_).fileName()).arg(pgnBook_.gameCount()).arg(pgnBook_.entryCount()).arg(pgnBookPlies_));
+        } else {
+            setStatusText(tr("Opening book reload failed: %1").arg(err.isEmpty() ? tr("no positions found") : err));
         }
     });
     engineMenu->addSeparator();
@@ -1274,7 +1284,7 @@ void MainWindow::maybeStartEngine() {
 bool MainWindow::tryBookMove() {
     if (pgnBook_.isEmpty() || bookMovePending_) return false;
     if (game_->currentPly() != game_->ply()) return false;
-    if (game_->ply() >= PgnBook::bookPlies) return false;
+    if (game_->ply() >= pgnBookPlies_) return false;
     const Move m = pgnBook_.probe(game_->position(), bookRng_);
     if (m.isNull()) return false;
     const int side = game_->position().stm;
@@ -1307,15 +1317,16 @@ void MainWindow::choosePgnBook() {
     }
     pgnBookPath_ = path;
     if (clearBookAct_) clearBookAct_->setEnabled(true);
-    setStatusText(tr("PGN book: %1 games, %2 positions (first %3 plies)")
-                      .arg(pgnBook_.gameCount()).arg(pgnBook_.entryCount()).arg(PgnBook::bookPlies));
+    setStatusText(tr("PGN book: %1 — %2 games, %3 positions (depth %4 plies)")
+                      .arg(QFileInfo(path).fileName())
+                      .arg(pgnBook_.gameCount()).arg(pgnBook_.entryCount()).arg(pgnBookPlies_));
 }
 
 void MainWindow::clearPgnBook() {
     pgnBook_.clear();
     pgnBookPath_.clear();
     if (clearBookAct_) clearBookAct_->setEnabled(false);
-    setStatusText(tr("PGN opening book cleared"));
+    setStatusText(tr("PGN opening book cleared."));
 }
 
 void MainWindow::startEngine(EngineWorker* w) {
