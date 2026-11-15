@@ -80,7 +80,7 @@ private:
     void abortMover();
     void startEngine(EngineWorker* worker);
     void sendPosition(EngineWorker* worker);
-    void handleEngineBestMove(int side, const QString& move);
+    void handleEngineBestMove(int side, const QString& move, const QString& ponder = QString());
     void handleEngineDeath(int side, const QString& reason);
     void applyEngineSettings(EngineWorker* w, int side, int multiPv);
     void setInteractiveForTurn();
@@ -115,6 +115,11 @@ private:
     bool enginePlayable(int side) const;
     bool humanFlagForSide(int side) const;
     QString engineNameFor(const QString& id) const;
+    void startPondering(int side, const QString& ponderMove);
+    void stopPondering(int side);
+    void stopAllPondering();
+    bool isPondering(int side) const;
+    EngineWorker* workerForSide(int side) const;
 
     // state
     Game* game_ = nullptr;
@@ -137,6 +142,10 @@ private:
     int searchGeneration_ = 0;
     int goSeq_ = 0;
     bool ignoreMoves_ = false;
+    QString ponderMoveWhite_, ponderMoveBlack_;
+    bool keepPonderOnce_ = false;
+    bool ponderingWhite_ = false, ponderingBlack_ = false;
+    QString lastPlayedMoveUci_;
     QString currentPgnPath_;
     std::vector<arena::PgnGameInfo> dbGames_;
     int dbGameIndex_ = -1;

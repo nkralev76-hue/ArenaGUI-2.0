@@ -517,10 +517,33 @@ void AnalysisPanel::addInfo(const EngineInfo& info) {
     Position pos = pos_;
     l.san.clear();
     for (Move m : info.pv) {
-        const QString san = QString::fromStdString(pos.toSan(m));
+        MoveList moves;
+        pos.genMoves(moves);
+        bool found = false;
+        Move resolved = m;
+        for (const Move& lm : moves) {
+            if (lm.from() == m.from() && lm.to() == m.to() && lm.promo() == m.promo()) {
+                resolved = lm;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            for (const Move& lm : moves) {
+                if (lm.from() == m.from() && lm.to() == m.to()) {
+                    resolved = lm;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            l.san.push_back(QString::fromStdString(m.uci()));
+            break;
+        }
+        const QString san = QString::fromStdString(pos.toSan(resolved));
         l.san.push_back(san);
-        if (!pos.isLegal(m)) break;
-        pos.makeMove(m);
+        pos.makeMove(resolved);
     }
 
     bool replaced = false;

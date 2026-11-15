@@ -93,6 +93,9 @@ void EngineWorker::quitGracefully() {
 void EngineWorker::killProcess() {
     quitting_ = true;
     handshakeTimer_.stop();
+    pondering_ = false;
+    stopRequested_ = false;
+    pendingGo_.valid = false;
     if (process_.state() != QProcess::NotRunning) process_.kill();
     state_ = State::Idle;
 }
@@ -100,7 +103,10 @@ void EngineWorker::killProcess() {
 void EngineWorker::send(const QString& line) {
     if (process_.state() == QProcess::NotRunning) return;
     process_.write((line + "\n").toUtf8());
-    if (logEnabled_ && line != "isready") emit logLine("--> " + line, false);
+    if (logEnabled_ && line != "isready") {
+        emit logLine("--> " + line, false);
+        qDebug().noquote() << "[uci]" << profile_.name << "-->" << line;
+    }
 }
 
 void EngineWorker::setOption(const QString& name, const QVariant& value) {
@@ -134,6 +140,15 @@ void EngineWorker::setMultiPv(int n) {
 }
 
 void EngineWorker::go(const GoParams& p) {
+    if (state_ == State::Searching) {
+        // Defer: stop current search and run this go when the engine becomes ready again.
+        pendingGo_.params = p;
+        pendingGo_.posCmd = posCmd_;
+        pendingGo_.valid = true;
+        stopRequested_ = true;
+        send("stop");
+        return;
+    }
     if (state_ != State::Ready) return;
     if (!posCmd_.isEmpty()) send(posCmd_);
     QString cmd = "go";
@@ -148,12 +163,25 @@ void EngineWorker::go(const GoParams& p) {
     if (p.depth > 0) cmd += QString(" depth %1").arg(p.depth);
     if (p.nodes > 0) cmd += QString(" nodes %1").arg(p.nodes);
     if (!p.searchMoves.isEmpty()) cmd += " searchmoves " + p.searchMoves.join(' ');
+    pondering_ = p.ponder;
+    stopRequested_ = false;
     state_ = State::Searching;
     send(cmd);
 }
 
 void EngineWorker::stop() {
-    if (state_ == State::Searching) send("stop");
+    pendingGo_.valid = false;
+    if (state_ == State::Searching) {
+        stopRequested_ = true;
+        send("stop");
+    }
+}
+
+void EngineWorker::ponderHit() {
+    if (state_ == State::Searching && pondering_) {
+        pondering_ = false;
+        send("ponderhit");
+    }
 }
 
 void EngineWorker::onStdout() {
@@ -163,7 +191,11 @@ void EngineWorker::onStdout() {
         QString line = buffer_.left(idx).trimmed();
         buffer_.remove(0, idx + 1);
         if (line.isEmpty()) continue;
-        if (logEnabled_ && !line.startsWith("info depth 1 ")) emit logLine("<-- " + line, true);
+        if (logEnabled_ && !line.startsWith("info depth 1 ")) {
+            emit logLine("<-- " + line, true);
+            if (!line.startsWith("info ")) // keep log smaller; key lines still visible
+                qDebug().noquote() << "[uci]" << profile_.name << "<--" << line;
+        }
         handleLine(line);
     }
     if (buffer_.size() > 65536) buffer_.clear();
@@ -177,6 +209,9 @@ void EngineWorker::onStderr() {
 void EngineWorker::onFinished(int exitCode, QProcess::ExitStatus status) {
     handshakeTimer_.stop();
     const bool wasSearching = state_ == State::Searching;
+    pondering_ = false;
+    stopRequested_ = false;
+    pendingGo_.valid = false;
     state_ = State::Idle;
     if (quitting_) return;
     QString reason = status == QProcess::CrashExit ? tr("Engine \"%1\" crashed.").arg(profile_.name)
@@ -249,8 +284,20 @@ void EngineWorker::handleLine(const QString& line) {
         const QStringList parts = line.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
         const QString mv = parts.size() > 1 ? parts[1] : QString();
         const QString ponder = parts.size() > 3 && parts[2] == "ponder" ? parts[3] : QString();
+        const bool wasStopRequested = stopRequested_;
+        pondering_ = false;
+        stopRequested_ = false;
         state_ = State::Ready;
-        emit bestMove(mv, ponder);
+        if (pendingGo_.valid) {
+            const GoParams gp = pendingGo_.params;
+            const QString savedPos = pendingGo_.posCmd;
+            pendingGo_.valid = false;
+            if (!savedPos.isEmpty()) posCmd_ = savedPos;
+            // Start the deferred search without emitting the stale bestmove to UI logic.
+            go(gp);
+            return;
+        }
+        if (!wasStopRequested) emit bestMove(mv, ponder);
         return;
     }
     if (line.startsWith("info ")) parseInfo(line);
@@ -287,14 +334,20 @@ void EngineWorker::parseInfo(const QString& line) {
             }
         } else if (t == "pv") {
             for (int j = i + 1; j < tokens.size() && tokens[j] != "multipv"; ++j) {
-                Move m = Move::make(0, 0);
                 const QString& mv = tokens[j];
                 if (mv.size() < 4) continue;
-                const int f = parseSquare(mv.left(2).toStdString());
-                const int to = parseSquare(mv.mid(2, 2).toStdString());
-                if (f < 0 || to < 0) continue;
-                m = Move::make(f, to);
-                ei.pv.push_back(m);
+                const int fromSq = parseSquare(mv.left(2).toStdString());
+                const int toSq = parseSquare(mv.mid(2, 2).toStdString());
+                if (fromSq < 0 || toSq < 0) continue;
+                int promo = 0;
+                if (mv.size() >= 5) {
+                    const QChar pc = mv[4].toLower();
+                    if (pc == 'q') promo = QUEEN;
+                    else if (pc == 'r') promo = ROOK;
+                    else if (pc == 'b') promo = BISHOP;
+                    else if (pc == 'n') promo = KNIGHT;
+                }
+                ei.pv.push_back(Move::make(fromSq, toSq, promo));
             }
             break;
         }

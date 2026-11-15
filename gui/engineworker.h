@@ -88,6 +88,8 @@ public:
     void setChess960(bool on);
     void go(const GoParams& params);
     void stop();
+    void ponderHit();
+    bool isPondering() const { return pondering_; }
     void setMultiPv(int n);
 
 signals:
@@ -116,6 +118,9 @@ private:
     int mpv_ = 1;
     QString posCmd_;
     bool chess960_ = false;
+    bool pondering_ = false;
+    bool stopRequested_ = false;
+    struct PendingGo { GoParams params; QString posCmd; bool valid = false; } pendingGo_;
     QSet<QString> uciOptionNames_;
     QVector<UciOption> uciOptions_;
 };

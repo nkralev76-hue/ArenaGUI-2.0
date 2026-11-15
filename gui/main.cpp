@@ -6,16 +6,48 @@
 #include "tournament.h"
 
 #include <QApplication>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontDatabase>
-#include <QStyleFactory>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPixmap>
+#include <QStyleFactory>
 #include <QTextStream>
 #include <QTimer>
 
 static void tourLog(const QString& line) {
     QFile f("tourtest.log");
     if (f.open(QIODevice::Append | QIODevice::Text)) f.write((line + QChar(10)).toUtf8());
+}
+
+static QMutex g_logMutex;
+static QString g_appLogPath;
+static constexpr qint64 kMaxAppLogBytes = 2 * 1024 * 1024; // 2 MB
+
+static void appMessageHandler(QtMsgType type, const QMessageLogContext&, const QString& msg) {
+    QMutexLocker lock(&g_logMutex);
+    if (g_appLogPath.isEmpty()) return;
+    QFileInfo fi(g_appLogPath);
+    if (fi.exists() && fi.size() > kMaxAppLogBytes) {
+        QFile::remove(g_appLogPath);
+    }
+    QFile f(g_appLogPath);
+    if (!f.open(QIODevice::Append | QIODevice::Text)) return;
+    QTextStream ts(&f);
+    const char* level = "DBG";
+    switch (type) {
+        case QtDebugMsg: level = "DBG"; break;
+        case QtInfoMsg: level = "INF"; break;
+        case QtWarningMsg: level = "WRN"; break;
+        case QtCriticalMsg: level = "CRT"; break;
+        case QtFatalMsg: level = "FTL"; break;
+    }
+    ts << QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss.zzz ")
+       << level << " " << msg << "\n";
+    ts.flush();
 }
 
 
@@ -27,6 +59,14 @@ int main(int argc, char** argv) {
     QApplication::setApplicationVersion("2.0");
     QApplication::setStyle(QStyleFactory::create("Fusion"));
     QApplication::setWindowIcon(arena::pieceIcon(arena::KING, arena::WHITE));
+
+    {
+        const QString logDir = QCoreApplication::applicationDirPath() + "/logs";
+        QDir().mkpath(logDir);
+        g_appLogPath = logDir + "/arenagui.log";
+        qInstallMessageHandler(appMessageHandler);
+        qInfo() << "ArenaGUI started, log file:" << g_appLogPath;
+    }
 
     qRegisterMetaType<arena::Move>("arena::Move");
     qRegisterMetaType<arena::GameResult>("arena::GameResult");

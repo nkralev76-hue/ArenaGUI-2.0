@@ -38,6 +38,7 @@
 #include <QListWidget>
 #include <QTableWidget>
 #include <QTimer>
+#include <QDebug>
 #include <QToolBar>
 #include <QMenu>
 #include <QToolButton>
@@ -1153,7 +1154,12 @@ void MainWindow::updateOpeningLabel(Game* g) {
 }
 
 void MainWindow::onPositionChanged() {
+    // Game::play() emits moved, then positionChanged. Stopping all pondering here
+    // would kill the ponder that onGameMoved() has just started, so skip it once.
+    const bool keepPonder = keepPonderOnce_;
+    keepPonderOnce_ = false;
     if (ignoreMoves_) return;
+    if (!keepPonder) stopAllPondering();
     boardFromGame();
     setInteractiveForTurn();
     updateTurnIndicator();
@@ -1175,6 +1181,7 @@ void MainWindow::setInteractiveForTurn() {
 
 void MainWindow::goToFirstPly() {
     if (!gameInProgress_) return;
+    stopAllPondering();
     if (whiteEngine_) whiteEngine_->stop();
     if (blackEngine_) blackEngine_->stop();
     pendingEngineSide_ = -1;
@@ -1184,6 +1191,7 @@ void MainWindow::goToFirstPly() {
 }
 
 void MainWindow::goToPrevPly() {
+    stopAllPondering();
     if (!gameInProgress_) return;
     if (whiteEngine_) whiteEngine_->stop();
     if (blackEngine_) blackEngine_->stop();
@@ -1194,6 +1202,7 @@ void MainWindow::goToPrevPly() {
 }
 
 void MainWindow::goToNextPly() {
+    stopAllPondering();
     if (!gameInProgress_) return;
     if (whiteEngine_) whiteEngine_->stop();
     if (blackEngine_) blackEngine_->stop();
@@ -1204,6 +1213,7 @@ void MainWindow::goToNextPly() {
 }
 
 void MainWindow::goToLastPly() {
+    stopAllPondering();
     if (!gameInProgress_) return;
     if (whiteEngine_) whiteEngine_->stop();
     if (blackEngine_) blackEngine_->stop();
@@ -1286,8 +1296,8 @@ void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QStrin
                 if (i.multipv == 1) updateEvalFromInfo(WHITE, i);
                 if (!analysisMode_) analysis_->addInfo(i);
             });
-            connect(whiteEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString&) {
-                handleEngineBestMove(WHITE, m);
+            connect(whiteEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString& p) {
+                handleEngineBestMove(WHITE, m, p);
             });
             connect(whiteEngine_, &EngineWorker::engineDied, this, [this](const QString& r) { handleEngineDeath(WHITE, r); });
         }
@@ -1308,8 +1318,8 @@ void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QStrin
                 if (i.multipv == 1) updateEvalFromInfo(BLACK, i);
                 if (!analysisMode_) analysis_->addInfo(i);
             });
-            connect(blackEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString&) {
-                handleEngineBestMove(BLACK, m);
+            connect(blackEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString& p) {
+                handleEngineBestMove(BLACK, m, p);
             });
             connect(blackEngine_, &EngineWorker::engineDied, this, [this](const QString& r) { handleEngineDeath(BLACK, r); });
         }
@@ -1334,7 +1344,9 @@ void MainWindow::onBoardMove(Move m) {
 }
 
 void MainWindow::onGameMoved(int ply, Move m, const QString& san) {
+    keepPonderOnce_ = true;   // consumed by the positionChanged() that follows moved()
     const int moved = game_->position().stm == WHITE ? BLACK : WHITE;
+    lastPlayedMoveUci_ = QString::fromStdString(m.uci());
     if (animEnabled_) board_->animateMove(m, moved);
     boardFromGame();
     setInteractiveForTurn();
@@ -1345,11 +1357,71 @@ void MainWindow::onGameMoved(int ply, Move m, const QString& san) {
     moveList_->refresh();
     board_->clearArrows();
     if (game_->finished()) {
+        stopAllPondering();
         gameInProgress_ = false;
         board_->setInteractive(false);
         return;
     }
-    maybeStartEngine();
+    // If the side to move was pondering on this exact reply, convert to a normal search.
+    const int stm = game_->position().stm;
+    bool ponderHitHandled = false;
+    if (isPondering(stm)) {
+        const QString expected = (stm == WHITE) ? ponderMoveWhite_ : ponderMoveBlack_;
+        qDebug() << "[ponder]" << "stm pondering, expected" << expected << "got" << lastPlayedMoveUci_;
+        if (!expected.isEmpty() && expected == lastPlayedMoveUci_) {
+            EngineWorker* w = workerForSide(stm);
+            // Clear pondering flags but keep control: we are now waiting for this side's move.
+            if (stm == WHITE) { ponderingWhite_ = false; ponderMoveWhite_.clear(); }
+            else { ponderingBlack_ = false; ponderMoveBlack_.clear(); }
+            if (w) {
+                pendingEngineSide_ = stm;
+                const int seq = ++goSeq_;
+                qDebug() << "[ponder] hit, searching=" << w->isSearching() << "ready=" << w->isReady();
+                if (w->isSearching()) {
+                    // Continue the same ponder search; do not send a new position/go.
+                    w->ponderHit();
+                    setStatusText(tr("%1: ponder hit - thinking...").arg(w->name()));
+                    QTimer::singleShot(45000, this, [this, stm, seq]() {
+                        if (!gameInProgress_ || game_->finished()) return;
+                        if (pendingEngineSide_ != stm || goSeq_ != seq) return;
+                        qDebug() << "[ponder] 45s timeout fallback after hit for side" << stm;
+                        MoveList list; list.reserve(256);
+                        game_->position().genMoves(list);
+                        for (Move cand : list) {
+                            if (game_->position().isLegal(cand)) {
+                                pendingEngineSide_ = -1;
+                                game_->play(cand);
+                                setStatusText(tr("Engine timed out - fallback move played."));
+                                return;
+                            }
+                        }
+                    });
+                    ponderHitHandled = true;
+                } else if (w->isReady()) {
+                    // Engine already finished pondering (bestmove may arrive shortly or be missed);
+                    // fall back to a normal search on the current position.
+                    pendingEngineSide_ = -1;
+                    ponderHitHandled = false;
+                } else {
+                    pendingEngineSide_ = -1;
+                }
+            }
+        } else {
+            qDebug() << "[ponder] miss, stopping ponder for stm" << stm;
+            stopPondering(stm);
+        }
+    }
+    // The side that just moved may have a predicted reply to ponder on.
+    const QString moverPonder = (moved == WHITE) ? ponderMoveWhite_ : ponderMoveBlack_;
+    if (!ponderHitHandled) maybeStartEngine();
+    // Start pondering only after the side-to-move's search/ponder-hit has been handled.
+    if (!game_->finished() && !moverPonder.isEmpty() && !analysisMode_ && gameInProgress_) {
+        qDebug() << "[ponder] try start pondering for moved side" << moved << "move" << moverPonder;
+        startPondering(moved, moverPonder);
+    } else if (!moverPonder.isEmpty()) {
+        qDebug() << "[ponder] skip start pondering for moved side" << moved << "move" << moverPonder
+                 << "finished" << game_->finished() << "analysis" << analysisMode_ << "inprog" << gameInProgress_;
+    }
 }
 
 void MainWindow::maybeStartEngine() {
@@ -1429,7 +1501,9 @@ void MainWindow::startEngine(EngineWorker* w) {
         QTimer::singleShot(60, this, [this]() { maybeStartEngine(); });
         return;
     }
-    pendingEngineSide_ = game_->position().stm;
+    const int side = game_->position().stm;
+    if (isPondering(side)) stopPondering(side);
+    pendingEngineSide_ = side;
     if (!analysisMode_) {
         analysis_->setBoardPosition(game_->position(), game_->currentPly());
         analysis_->beginSession(w->name(), 1);
@@ -1445,12 +1519,12 @@ void MainWindow::startEngine(EngineWorker* w) {
         p.movetime = 4000;
     }
     w->go(p);
-    setStatusText(tr("%1 is thinking…").arg(w->name()));
-    const int side = pendingEngineSide_;
+    setStatusText(tr("%1 is thinking...").arg(w->name()));
     const int seq = ++goSeq_;
     QTimer::singleShot(45000, this, [this, side, seq]() {
         if (!gameInProgress_ || game_->finished()) return;
         if (pendingEngineSide_ != side || goSeq_ != seq) return;
+        qDebug() << "[engine] 45s timeout fallback for side" << side;
         MoveList list;
         list.reserve(256);
         game_->position().genMoves(list);
@@ -1471,14 +1545,29 @@ void MainWindow::sendPosition(EngineWorker* worker) {
     worker->setPosition(QString::fromStdString(game_->position().fen()), QString());
 }
 
-void MainWindow::handleEngineBestMove(int side, const QString& move) {
+void MainWindow::handleEngineBestMove(int side, const QString& move, const QString& ponder) {
     if (!gameInProgress_ || game_->finished()) return;
-    if (pendingEngineSide_ != side) return;
+    // Only accept a move from the side we are actually waiting for (normal or ponder-hit).
+    if (pendingEngineSide_ != side) {
+        qDebug() << "[engine] ignore bestmove from side" << side << "move" << move << "pending" << pendingEngineSide_;
+        return;
+    }
+    // Clear any stale pondering state for this side.
+    if (side == WHITE) ponderingWhite_ = false; else ponderingBlack_ = false;
     pendingEngineSide_ = -1;
     if (!game_->isAtTip()) game_->goToPly(game_->ply());
-    if (move.isEmpty() || move == "(none)" || move == "0000") return;
+    if (move.isEmpty() || move == "(none)" || move == "0000") {
+        if (side == WHITE) ponderMoveWhite_.clear(); else ponderMoveBlack_.clear();
+        return;
+    }
+    // Remember predicted reply so we can ponder after this move is played.
+    if (side == WHITE) ponderMoveWhite_ = ponder.trimmed();
+    else ponderMoveBlack_ = ponder.trimmed();
+    qDebug() << "[engine] bestmove accepted from side" << side << "move" << move << "ponder" << ponder.trimmed();
     Move m = game_->position().parseUci(move.toStdString());
     if (m.isNull() || !game_->play(m)) {
+        qDebug() << "[engine] failed to play bestmove" << move << "for side" << side << "- playing fallback";
+        if (side == WHITE) ponderMoveWhite_.clear(); else ponderMoveBlack_.clear();
         MoveList list;
         list.reserve(256);
         game_->position().genMoves(list);
@@ -2016,6 +2105,7 @@ void MainWindow::beep(int kind) {
 }
 
 void MainWindow::endControlEngines() {
+    stopAllPondering();
     if (whiteEngine_) { whiteEngine_->quitGracefully(); whiteEngine_->deleteLater(); whiteEngine_ = nullptr; }
     if (blackEngine_) { blackEngine_->quitGracefully(); blackEngine_->deleteLater(); blackEngine_ = nullptr; }
     pendingEngineSide_ = -1;
@@ -2028,6 +2118,7 @@ void MainWindow::stopEngineMatch() {
     pendingEngineSide_ = -1;
     ++goSeq_;  // cancels the pending 45 s fallback-move timer
     bookMovePending_ = false;
+    stopAllPondering();
     if (whiteEngine_) whiteEngine_->stop();
     if (blackEngine_) blackEngine_->stop();
     // Hand both sides to the user so nothing restarts the engines.
@@ -2051,6 +2142,7 @@ void MainWindow::stopAll() {
         analysisMode_ = false;
     }
     stopAnalysisSearch();
+    stopAllPondering();
     endControlEngines();
     if (game_) game_->stopClock();
 }
@@ -2375,6 +2467,68 @@ void MainWindow::autoPlay(int moves) {
         if (f.open(QIODevice::WriteOnly)) f.write(game_->pgn().toUtf8());
         QApplication::quit();
     });
+}
+
+
+EngineWorker* MainWindow::workerForSide(int side) const {
+    return side == WHITE ? whiteEngine_ : blackEngine_;
+}
+
+bool MainWindow::isPondering(int side) const {
+    return side == WHITE ? ponderingWhite_ : ponderingBlack_;
+}
+
+void MainWindow::stopPondering(int side) {
+    if (!isPondering(side)) {
+        if (side == WHITE) ponderMoveWhite_.clear(); else ponderMoveBlack_.clear();
+        return;
+    }
+    EngineWorker* w = workerForSide(side);
+    if (w && w->isSearching()) w->stop();
+    if (side == WHITE) { ponderingWhite_ = false; ponderMoveWhite_.clear(); }
+    else { ponderingBlack_ = false; ponderMoveBlack_.clear(); }
+}
+
+void MainWindow::stopAllPondering() {
+    stopPondering(WHITE);
+    stopPondering(BLACK);
+    ponderMoveWhite_.clear();
+    ponderMoveBlack_.clear();
+}
+
+void MainWindow::startPondering(int side, const QString& ponderMove) {
+    const QString mv = ponderMove.trimmed();
+    if (side == WHITE) ponderMoveWhite_.clear(); else ponderMoveBlack_.clear();
+    if (mv.isEmpty() || mv == "(none)" || mv == "0000") { qDebug() << "[ponder] start: empty/none move for side" << side; return; }
+    if (!gameInProgress_ || analysisMode_ || game_->finished()) { qDebug() << "[ponder] start: game not active"; return; }
+    if (game_->currentPly() != game_->ply()) { qDebug() << "[ponder] start: not at tip"; return; }
+    // Do not ponder on the side whose turn it is to move now.
+    if (game_->position().stm == side) { qDebug() << "[ponder] start: side to move now" << side; return; }
+    EngineWorker* w = workerForSide(side);
+    if (!w) { qDebug() << "[ponder] start: no worker for side" << side; return; }
+    if (!w->isReady()) { qDebug() << "[ponder] start: worker not ready for side" << side; return; }
+    if (!w->profile().ponder) { qDebug() << "[ponder] start: ponder disabled in profile for" << w->name(); return; }
+    // Avoid starting if this side is already the pending mover.
+    if (pendingEngineSide_ == side) { qDebug() << "[ponder] start: pendingEngineSide_ matches" << side; return; }
+    // If already pondering (e.g. stale), restart cleanly.
+    if (isPondering(side)) stopPondering(side);
+    w->setChess960(game_->position().isChess960());
+    w->setPosition(QString::fromStdString(game_->position().fen()), mv);
+    GoParams p;
+    p.ponder = true;
+    if (game_->timeControl().enabled) {
+        p.wtime = int(std::max<qint64>(1, game_->remainingMs(WHITE)));
+        p.btime = int(std::max<qint64>(1, game_->remainingMs(BLACK)));
+        p.winc = int(game_->timeControl().incMs);
+        p.binc = int(game_->timeControl().incMs);
+    } else {
+        p.movetime = 4000;   // avoid "infinite": after ponderhit engine must be able to return a move
+    }
+    w->go(p);
+    if (side == WHITE) { ponderingWhite_ = true; ponderMoveWhite_ = mv; }
+    else { ponderingBlack_ = true; ponderMoveBlack_ = mv; }
+    qDebug() << "[ponder] started for side" << side << "predicted" << mv << "engine" << w->name();
+    setStatusText(tr("%1 is pondering...").arg(w->name()));
 }
 
 } // namespace arena
