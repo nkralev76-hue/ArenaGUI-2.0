@@ -108,8 +108,12 @@ QString writeTone(const QString& name, double freq, int ms, QObject* parent) {
 
 } // namespace
 
-MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), settings_("ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.5 - Chess Arena");
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent),
+      // The explicit format keeps the settings store switchable: the selftest
+      // redirects it to a throwaway INI file, normal runs use the native store.
+      settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
+    setWindowTitle("ArenaGUI 2.0.6 - Chess Arena");
     zob::init();
     eval::init();
 
@@ -570,7 +574,7 @@ void MainWindow::buildMenus() {
     engineMenu->addSeparator();
     auto* tbAct = engineMenu->addAction(tr("Syzygy tablebases path…"));
     connect(tbAct, &QAction::triggered, this, [this]() {
-        QSettings st("ArenaGUI", "ArenaGUI");
+        QSettings st(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI");
         const QString cur = st.value("syzygyPath").toString();
         const QString dir = QFileDialog::getExistingDirectory(this, tr("Choose Syzygy tablebases folder"), cur);
         if (dir.isEmpty()) return;
@@ -579,7 +583,7 @@ void MainWindow::buildMenus() {
     });
     auto* tbClearAct = engineMenu->addAction(tr("Clear Syzygy tablebases path"));
     connect(tbClearAct, &QAction::triggered, this, [this]() {
-        QSettings st("ArenaGUI", "ArenaGUI");
+        QSettings st(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI");
         st.remove("syzygyPath");
         setStatusText(tr("Syzygy tablebases path cleared."));
     });
@@ -1408,7 +1412,7 @@ void MainWindow::onBoardMove(Move m) {
 void MainWindow::onGameMoved(int ply, Move m, const QString& san) {
     keepPonderOnce_ = true;   // consumed by the positionChanged() that follows moved()
     const int moved = game_->position().stm == WHITE ? BLACK : WHITE;
-    lastPlayedMoveUci_ = QString::fromStdString(m.uci());
+    lastPlayedMoveUci_ = game_->lastMoveUci();
     if (animEnabled_) board_->animateMove(m, moved);
     boardFromGame();
     setInteractiveForTurn();
@@ -1746,7 +1750,12 @@ void MainWindow::startAnalysisSearch() {
     connect(analyser_, &EngineWorker::info, this, [this](const EngineInfo& info) {
         analysis_->addInfo(info);
         updateEvalFromInfo(game_->position().stm, info);
-        if (info.multipv == 1 && !info.pv.isEmpty()) updateArrowFromPv(info.pv);
+        // Use the panel's resolved line: it preserves the Chess960 castling flag,
+        // so the arrow points at the king's destination instead of the rook.
+        if (info.multipv == 1) {
+            const QVector<Move> pv = analysis_->pvAt(0);
+            if (!pv.isEmpty()) updateArrowFromPv(pv);
+        }
     });
     auto runPtr = std::make_shared<std::function<void()>>();
     *runPtr = [this, runPtr]() {
@@ -2445,6 +2454,57 @@ static void selftestLog(const QString& line) {
 
 void MainWindow::selfTest() {
     selftestLog("=== selftest start");
+
+    // Chess960 castling: king b1, rook a1. The castle and the ordinary king
+    // step b1-c1 share from/to, so the castling flag must survive every layer.
+    {
+        Position p;
+        p.setFen("4k3/8/8/8/8/8/8/RK6 w A - 0 1");
+        const Move castle = p.parseUci("b1a1");
+        selftestLog(QString("chess960 castle uci=%1 san=%2")
+                        .arg(QString::fromStdString(p.uciMove(castle)),
+                             QString::fromStdString(p.toSan(castle))));
+        Game g;
+        g.newGame("4k3/8/8/8/8/8/8/RK6 w A - 0 1");
+        const bool castlePlayed = g.play(g.position().parseUci("b1a1"));
+        selftestLog(QString("chess960 play castle=%1 fen=%2 san=%3 last=%4")
+                        .arg(castlePlayed ? 1 : 0)
+                        .arg(g.fen(), g.movetextSan(), g.lastMoveUci()));
+        Game g2;
+        g2.newGame("4k3/8/8/8/8/8/8/RK6 w A - 0 1");
+        const bool kingPlayed = g2.play(g2.position().parseUci("b1c1"));
+        selftestLog(QString("chess960 play king=%1 fen=%2 san=%3 last=%4")
+                        .arg(kingPlayed ? 1 : 0)
+                        .arg(g2.fen(), g2.movetextSan(), g2.lastMoveUci()));
+
+        // The analysis panel resolves the engine PV before displaying it. That
+        // lookup must keep the castling flag, otherwise b1a1 turns into a king
+        // move and the SAN/arrow show the wrong thing. Test both an engine-style
+        // plain from/to move and an already generated castling move.
+        Game g3;
+        g3.newGame("4k3/8/8/8/8/8/8/RK6 w A - 0 1");
+        analysis_->setBoardPosition(g3.position());
+        EngineInfo pvInfo;
+        pvInfo.multipv = 1;
+        pvInfo.depth = 10;
+        pvInfo.pv.push_back(Move::make(makeSquare(1, 0), makeSquare(0, 0)));
+        analysis_->addInfo(pvInfo);
+        EngineInfo pvInfo2;
+        pvInfo2.multipv = 2;
+        pvInfo2.depth = 10;
+        pvInfo2.pv.push_back(g3.position().parseUci("b1a1"));
+        analysis_->addInfo(pvInfo2);
+        for (int line = 0; line < 2; ++line) {
+            const QVector<Move> pv = analysis_->pvAt(line);
+            selftestLog(QString("chess960 pv%1 moves=%2 castle=%3 to=%4")
+                            .arg(line + 1)
+                            .arg(pv.size())
+                            .arg(!pv.isEmpty() && pv.first().isCastle() ? 1 : 0)
+                            .arg(pv.isEmpty() ? -1 : pv.first().to()));
+        }
+        analysis_->clear();
+    }
+
     setStatusText("SELFTEST starting");
     ensureBundledEngine();
     const QString id = registry_->engines().isEmpty() ? QString() : registry_->engines().front().id;

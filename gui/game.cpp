@@ -81,8 +81,14 @@ void Game::setComment(int ply, const QString& comment) {
 }
 
 QString Game::uciMoveOf(int i) const {
-    MoveNode* n = nodeAtMainlinePly(i + 1);
-    return n ? QString::fromStdString(n->move.uci()) : QString();
+    Position p = startPos_;
+    for (int k = 0; k <= i; ++k) {
+        MoveNode* n = nodeAtMainlinePly(k + 1);
+        if (!n) return QString();
+        if (k == i) return QString::fromStdString(p.uciMove(n->move));
+        p.makeMove(n->move);
+    }
+    return QString();
 }
 
 void Game::rebuildMainlineCache() {
@@ -163,46 +169,35 @@ void Game::setRemaining(int color, qint64 ms) {
 }
 
 bool Game::isLegal(Move m) const {
-    if (m.isNull()) return false;
-    Position copy = pos_;
-    MoveList list;
-    list.reserve(256);
-    copy.genMoves(list);
-    for (Move legal : list) {
-        if (legal.from() == m.from() && legal.to() == m.to() && legal.promo() == m.promo()) {
-            Position check = copy;
-            return check.isLegal(legal);
-        }
-    }
-    return false;
+    return !pos_.resolveMove(m).isNull();
 }
 
 QString Game::uciMoveList() const {
+    // Replay the line so each move can be encoded against the position in which
+    // it was played. In Chess960 this turns castling into king-takes-rook.
+    Position p = startPos_;
     QStringList list;
     list.reserve(mainline_.size());
-    for (MoveNode* n : mainline_) list << QString::fromStdString(n->move.uci());
+    for (MoveNode* n : mainline_) {
+        list << QString::fromStdString(p.uciMove(n->move));
+        p.makeMove(n->move);
+    }
     return list.join(' ');
 }
 
 bool Game::play(Move m, bool asVariation) {
     if (finished()) return false;
-    MoveList candidates;
-    candidates.reserve(256);
-    pos_.genMoves(candidates);
-    Move canonical;
-    for (Move legal : candidates) {
-        if (legal.from() == m.from() && legal.to() == m.to() &&
-            (m.promo() == 0 || legal.promo() == m.promo())) {
-            canonical = legal;
-            break;
-        }
-    }
-    if (canonical.isNull() || !pos_.isLegal(canonical)) return false;
-    m = canonical;
+    // resolveMove keeps the castling flag. In Chess960 a king step and castling
+    // can share from/to, so comparing only from/to would silently turn a castle
+    // into a normal king move (or the other way around).
+    m = pos_.resolveMove(m);
+    if (m.isNull()) return false;
 
     // If this move already exists as a child, traverse to it.
     for (auto& child : current_->children) {
-        if (child->move.from() == m.from() && child->move.to() == m.to() && child->move.promo() == m.promo()) {
+        if (child->move.from() == m.from() && child->move.to() == m.to() &&
+            child->move.promo() == m.promo() && child->move.isCastle() == m.isCastle()) {
+            lastMoveUci_ = QString::fromStdString(pos_.uciMove(child->move));
             stopClock();
             // Continuing an existing line (for example an old variation the user
             // rewound to) makes it the main line again.
@@ -216,6 +211,7 @@ bool Game::play(Move m, bool asVariation) {
     }
 
     const QString san = QString::fromStdString(pos_.toSan(m));
+    lastMoveUci_ = QString::fromStdString(pos_.uciMove(m));
     const int movingColor = pos_.stm;
     pos_.makeMove(m);
 

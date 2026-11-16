@@ -5,6 +5,8 @@ Chess GUI application built with C++ and Qt 6.
 ## Features
 
 - Play and analyze chess games with UCI engines
+- Full Chess960 (Fischer Random) support, including 960 castling in the engine
+  protocol, notation and board play
 - EPD test suite runner (supports `bm`/`am` checks, including UCI move format)
 - Opening books: PGN book and Polyglot `.bin` book (load/clear from Engine menu)
 - Game/position tools and engine management

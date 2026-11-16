@@ -516,44 +516,32 @@ void AnalysisPanel::addInfo(const EngineInfo& info) {
     if (info.hasMate) l.score = info.mate;
 
     Position pos = pos_;
+    QVector<Move> resolvedPv;
     l.san.clear();
     for (int k = 0; k < info.pv.size(); ++k) {
-        const Move m = info.pv[k];
-        MoveList moves;
-        pos.genMoves(moves);
-        bool found = false;
-        Move resolved = m;
-        for (const Move& lm : moves) {
-            if (lm.from() == m.from() && lm.to() == m.to() && lm.promo() == m.promo()) {
-                resolved = lm;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            for (const Move& lm : moves) {
-                if (lm.from() == m.from() && lm.to() == m.to()) {
-                    resolved = lm;
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if (!found) {
+        const Move raw = info.pv[k];
+        // Generated moves (selftest, book) keep the castle flag: resolve them
+        // directly first. Engine worker PVs are plain from/to moves, so fall
+        // back to the UCI string, where a Chess960 castle (king-takes-rook)
+        // becomes the generated castling move instead of a normal king step.
+        Move resolved = pos.resolveMove(raw);
+        if (resolved.isNull()) resolved = pos.parseUci(raw.uci());
+        if (resolved.isNull() || !pos.isLegal(resolved)) {
             // An illegal first move means this line was computed for a different
             // position (e.g. a ponder search); showing it would only confuse.
             if (k == 0) {
-                qDebug() << "[pv] dropped line, first move" << QString::fromStdString(m.uci())
+                qDebug() << "[pv] dropped line, first move" << QString::fromStdString(raw.uci())
                          << "illegal in panel position" << QString::fromStdString(pos_.fen());
                 return;
             }
-            l.san.push_back(QString::fromStdString(m.uci()));
+            l.san.push_back(QString::fromStdString(raw.uci()));
             break;
         }
-        const QString san = QString::fromStdString(pos.toSan(resolved));
-        l.san.push_back(san);
+        l.san.push_back(QString::fromStdString(pos.toSan(resolved)));
+        resolvedPv.push_back(resolved);
         pos.makeMove(resolved);
     }
+    l.pv = resolvedPv;
 
     bool replaced = false;
     for (auto& existing : lines_) {

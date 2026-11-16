@@ -151,6 +151,10 @@ public:
     std::string toSan(Move m) const;
     Move parseSan(const std::string& san) const;
     Move parseUci(const std::string& uci) const;
+    // Maps a move to the exact generated move in this position. Unlike a plain
+    // from/to comparison this keeps the castling flag, which is essential in
+    // Chess960 positions where a king step and castling can share from/to.
+    Move resolveMove(Move m) const;
     std::string toAscii() const;
 
 private:

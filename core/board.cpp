@@ -93,7 +93,7 @@ static void assignCastleRight(Position& pos, int color, int rookSq) {
 
 std::string Position::uciMove(Move m) const {
     if (chess960 && m.isCastle()) {
-        const int us = (board[m.from()] >= 0) ? colorOf(board[m.from()]) : stm;
+        const int us = board[m.from()] ? colorOf(board[m.from()]) : stm;
         const int sideIdx = (fileOf(m.to()) == 6) ? 1 : 0;
         const int rFrom = castleRook[us][sideIdx];
         if (rFrom >= 0) {
@@ -673,7 +673,7 @@ uint64_t Position::computeHash() const {
 }
 
 std::string Position::toSan(Move m) const {
-    if (m.isCastle()) return m.to() > m.from() ? "O-O" : "O-O-O";
+    if (m.isCastle()) return fileOf(m.to()) == 6 ? "O-O" : "O-O-O";
     const int p = board[m.from()];
     const int t = typeOf(p);
     std::string san;
@@ -763,6 +763,23 @@ Move Position::parseUci(const std::string& uci) const {
             const int rFrom = castleRook[us][kingSide ? 1 : 0];
             if (to == rFrom) return m;
         }
+    }
+    return Move();
+}
+
+Move Position::resolveMove(Move m) const {
+    if (m.isNull()) return Move();
+    MoveList moves;
+    moves.reserve(MAX_MOVES);
+    genMoves(moves);
+    const bool wantCastle = m.isCastle();
+    for (Move cand : moves) {
+        if (cand.from() != m.from() || cand.to() != m.to()) continue;
+        if (cand.isCastle() != wantCastle) continue;
+        if (m.promo() != 0 && cand.promo() != m.promo()) continue;
+        if (m.promo() == 0 && cand.isPromo()) continue;
+        if (!isLegal(cand)) continue;
+        return cand;
     }
     return Move();
 }

@@ -66,8 +66,10 @@ std::vector<Move> Search::extractPv(Position pos, int maxLen) {
     for (int i = 0; i < maxLen && i < 60; ++i) {
         const TTEntry& e = tt_[pos.hash & ttMask_];
         if (e.key != uint32_t(pos.hash) || e.move.isNull()) break;
-        Move m = pos.parseUci(e.move.uci());
-        if (m.isNull() || !pos.isLegal(m)) break;
+        // resolveMove keeps the castling flag, so a 960 castle is not mistaken
+        // for a normal king step with the same from/to.
+        Move m = pos.resolveMove(e.move);
+        if (m.isNull()) break;
         pv.push_back(m);
         pos.makeMove(m);
         if (pos.isRepetition()) break;

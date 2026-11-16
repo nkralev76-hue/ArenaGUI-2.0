@@ -14,6 +14,8 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPixmap>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QStyleFactory>
 #include <QTextStream>
 #include <QTimer>
@@ -56,7 +58,7 @@ int main(int argc, char** argv) {
     QApplication::setApplicationName("ArenaGUI");
     QApplication::setApplicationDisplayName("ArenaGUI");
     QApplication::setOrganizationName("ArenaGUI");
-    QApplication::setApplicationVersion("2.0.5");
+    QApplication::setApplicationVersion("2.0.6");
     QApplication::setStyle(QStyleFactory::create("Fusion"));
     QApplication::setWindowIcon(arena::pieceIcon(arena::KING, arena::WHITE));
 
@@ -66,6 +68,23 @@ int main(int argc, char** argv) {
         g_appLogPath = logDir + "/arenagui.log";
         qInstallMessageHandler(appMessageHandler);
         qInfo() << "ArenaGUI started, log file:" << g_appLogPath;
+    }
+
+    const bool selftestRun = app.arguments().contains("--selftest");
+    if (selftestRun) {
+        // The selftest must not depend on (or overwrite) the user's saved layout,
+        // board theme and engine list: run it against a throwaway INI file.
+        const QString settingsDir = QDir(QDir::tempPath()).filePath("arenagui-selftest");
+        QDir().mkpath(settingsDir);
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir);
+        QSettings probe(QSettings::IniFormat, QSettings::UserScope,
+                        QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        QFile::remove(probe.fileName());
+        // Keep the engine list out of the user's profile as well.
+        QStandardPaths::setTestModeEnabled(true);
+        qInfo() << "selftest settings file" << probe.fileName()
+                << "engines" << QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
     }
 
     qRegisterMetaType<arena::Move>("arena::Move");
@@ -132,7 +151,7 @@ int main(int argc, char** argv) {
         return app.exec();
     }
 
-    if (app.arguments().contains("--selftest")) {
+    if (selftestRun) {
         window.resize(1280, 860);
         QTimer::singleShot(100, &window, [&window]() { window.selfTest(); });
         return app.exec();

@@ -431,42 +431,32 @@ void BoardView::tryMove(int from, int to) {
 
     const int p = pos_.pieceAt(from);
 
-    // Chess960: dragging the king onto its own rook means castling.
-
+    // Chess960: dragging the king onto its own rook means castling. Dropping it
+    // on the normal castling destination also works unless that square is a
+    // legal ordinary king step - there the normal move must win.
     if (typeOf(p) == KING && pos_.chess960) {
-
-        MoveList candidates; candidates.reserve(256); pos_.genMoves(candidates);
-
+        MoveList candidates;
+        candidates.reserve(256);
+        pos_.genMoves(candidates);
+        Move castleToDest;
+        bool normalToDest = false;
         for (Move m : candidates) {
-
-            if (!m.isCastle() || m.from() != from || !pos_.isLegal(m)) continue;
-
+            if (m.from() != from || !pos_.isLegal(m)) continue;
+            if (!m.isCastle()) {
+                if (m.to() == to) normalToDest = true;
+                continue;
+            }
             const int sideIdx = (fileOf(m.to()) == 6) ? 1 : 0;
-
-            if (to == m.to() || to == pos_.castleRook[colorOf(p)][sideIdx]) { emit moveRequested(m); return; }
-
+            const int rookSq = pos_.castleRook[colorOf(p)][sideIdx];
+            if (to == rookSq) { emit moveRequested(m); return; }
+            if (to == m.to()) castleToDest = m;
         }
-
+        if (!normalToDest && !castleToDest.isNull()) { emit moveRequested(castleToDest); return; }
     }
 
     if (typeOf(p) != PAWN) {
-
-        // In Chess960 also allow king-onto-rook gesture even if matched above only by to;
-
-        // for non-castle moves, emit as usual.
-
-        if (pos_.chess960) {
-
-            // If dropping king on own rook in standard way failed to match, still try castle lookup
-
-            // (handled above). Otherwise normal move.
-
-        }
-
         emit moveRequested(Move::make(from, to));
-
         return;
-
     }
 
     const int lastRank = colorOf(p) == WHITE ? 7 : 0;

@@ -28,6 +28,7 @@ struct Engine {
     std::atomic<bool> searching{false};
     bool useBook = true;
     bool analyseMode = false;
+    bool chess960 = false;
     int moveOverhead = 20;
 
     ~Engine() { if (worker.joinable()) worker.join(); }
@@ -63,14 +64,14 @@ void sendInfo(const SearchInfo& info, const Position& root) {
         std::ostringstream lineSs;
         lineSs << ss.str() << scoreToUci(line) << " pv";
         Position copy = root;
-        bool ok = true;
         for (Move m : line.pv) {
-            Move legal = copy.parseUci(m.uci());
-            if (legal.isNull()) { ok = false; break; }
-            lineSs << ' ' << m.uci();
+            // Keep the castling flag: in Chess960 a king step and castling can
+            // share the same from/to, and parseUci would lose the difference.
+            Move legal = copy.resolveMove(m);
+            if (legal.isNull()) break;
+            lineSs << ' ' << copy.uciMove(legal);
             copy.makeMove(legal);
         }
-        (void)ok;
         printLine(lineSs.str());
     }
 }
@@ -78,6 +79,12 @@ void sendInfo(const SearchInfo& info, const Position& root) {
 void joinWorker() {
     if (engine && engine->worker.joinable()) engine->worker.join();
     if (engine) engine->searching = false;
+}
+
+// In UCI_Chess960 mode every position is treated as a 960 position, even the
+// standard setup (index 518), so castling is always reported as king-takes-rook.
+void applyChess960Mode() {
+    if (engine && engine->chess960) engine->pos.setChess960(true);
 }
 
 void cmdUci() {
@@ -91,6 +98,7 @@ void cmdUci() {
     printLine("option name Contempt type spin default 15 min -100 max 100");
     printLine("option name Move Overhead type spin default 20 min 0 max 5000");
     printLine("option name UCI_AnalyseMode type check default false");
+    printLine("option name UCI_Chess960 type check default false");
     printLine("uciok");
 }
 
@@ -106,6 +114,10 @@ void cmdSetOption(std::istringstream& is) {
     else if (name == "Contempt") engine->search.setContempt(atoi(value.c_str()));
     else if (name == "Move Overhead") engine->moveOverhead = atoi(value.c_str());
     else if (name == "UCI_AnalyseMode") engine->analyseMode = value == "true";
+    else if (name == "UCI_Chess960") {
+        engine->chess960 = value == "true";
+        applyChess960Mode();
+    }
 }
 
 void cmdPosition(std::istringstream& is) {
@@ -118,6 +130,7 @@ void cmdPosition(std::istringstream& is) {
         while (is >> token && token != "moves") fen += token + " ";
         engine->pos.setFen(fen);
     } else return;
+    applyChess960Mode();
     while (is >> token) {
         if (token == "moves") continue;
         Move m = engine->pos.parseUci(token);
@@ -156,8 +169,9 @@ void cmdGo(std::istringstream& is) {
         if (engine->pos.fullmove <= 10) {
             Move m = engine->book.probe(engine->pos, engine->rng);
             if (!m.isNull()) {
-                printLine("info string book move " + m.uci());
-                printLine("bestmove " + m.uci());
+                const std::string uci = engine->pos.uciMove(m);
+                printLine("info string book move " + uci);
+                printLine("bestmove " + uci);
                 return;
             }
         }
@@ -169,7 +183,9 @@ void cmdGo(std::istringstream& is) {
         Move best = engine->search.search(snapshot, limits, [&snapshot](const SearchInfo& info) {
             sendInfo(info, snapshot);
         });
-        if (!best.isNull()) printLine("bestmove " + best.uci());
+        // Use the root position's UCI encoding: in Chess960 castling is
+        // king-takes-rook, which is not the internal from/to of the move.
+        if (!best.isNull()) printLine("bestmove " + snapshot.uciMove(best));
         else printLine("bestmove 0000");
         engine->searching = false;
     });
@@ -206,6 +222,7 @@ int main() {
         else if (cmd == "ucinewgame") {
             engine->search.clear();
             engine->pos.setStartPos();
+            applyChess960Mode();
         } else if (cmd == "setoption") cmdSetOption(is);
         else if (cmd == "position") cmdPosition(is);
         else if (cmd == "go") cmdGo(is);

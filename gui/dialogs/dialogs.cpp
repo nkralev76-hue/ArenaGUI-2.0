@@ -1185,7 +1185,7 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     header->addWidget(logo);
 
     auto* titleBox = new QVBoxLayout();
-    auto* title = new QLabel("<h2>ArenaGUI 2.0.5</h2>", this);
+    auto* title = new QLabel("<h2>ArenaGUI 2.0.6</h2>", this);
     auto* subtitle = new QLabel(tr(
         "<p style='color:#a9b6c7'>A modern chess GUI in the spirit of the classic Arena. "
         "Play, analyse, and run engine tournaments — with a built-in UCI engine.</p>"

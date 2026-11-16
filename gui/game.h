@@ -191,6 +191,10 @@ public:
 
     QString uciMoveOf(int i) const;
 
+    // UCI string of the last played move, in the encoding of its position
+    // (Chess960 castling is king-takes-rook).
+    QString lastMoveUci() const { return lastMoveUci_; }
+
     bool isLegal(Move m) const;
 
 
@@ -277,6 +281,8 @@ private:
     Position startPos_;
 
     QString startFen_;
+
+    QString lastMoveUci_;
 
     int chess960StartIndex_ = -1;
 
