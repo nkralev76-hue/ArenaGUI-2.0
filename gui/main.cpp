@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
     QApplication::setApplicationName("ArenaGUI");
     QApplication::setApplicationDisplayName("ArenaGUI");
     QApplication::setOrganizationName("ArenaGUI");
-    QApplication::setApplicationVersion("2.0.3");
+    QApplication::setApplicationVersion("2.0.4");
     QApplication::setStyle(QStyleFactory::create("Fusion"));
     QApplication::setWindowIcon(arena::pieceIcon(arena::KING, arena::WHITE));
 
