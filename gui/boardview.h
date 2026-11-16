@@ -44,6 +44,8 @@ public:
     void setBoardScale(int pct);
     int boardScale() const { return boardScale_; }
     void setBoardOpacity(qreal o);
+    void resetView();
+    qreal zoom() const { return zoom_; }
 
     void animateMove(Move m, int movedColor);
     void setLastMove(Move m);
@@ -56,7 +58,7 @@ public:
     void setSearchingLine(const QVector<int>& squares);
 
     QSize sizeHint() const override { int s = 720 * boardScale_ / 100; return QSize(s, s); }
-    bool hasHeightForWidth() const override { return true; }
+    bool hasHeightForWidth() const override { return false; }
     int heightForWidth(int w) const override { return w; }
     QRect squareRect(int sq) const;
     int squareAt(const QPoint& p) const;
@@ -78,6 +80,8 @@ protected:
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
+    void mouseDoubleClickEvent(QMouseEvent* e) override;
+    void wheelEvent(QWheelEvent* e) override;
     void leaveEvent(QEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
@@ -86,6 +90,8 @@ private:
     void geometryCalc();
     void drawSquares(QPainter& p);
     void drawCoordinates(QPainter& p);
+    void zoomAt(const QPointF& anchor, qreal factor);
+    void clampPan();
     void drawHighlights(QPainter& p);
     void drawPieces(QPainter& p);
     QPixmap piecePixmap(int piece, qreal sizeMul = 1.0, int colorOverride = -1);
@@ -108,6 +114,8 @@ private:
     qreal pieceScale_ = 1.0;
     qreal boardOpacity_ = 1.0;
     int boardScale_ = 100;
+    qreal zoom_ = 1.0;
+    QPoint pan_;
 
     int selected_ = -1;
     int hover_ = -1;
@@ -118,6 +126,10 @@ private:
     bool dragging_ = false;
     QPoint dragPos_;
     int dragFrom_ = -1;
+
+    bool panning_ = false;
+    QPoint panStart_;
+    QPoint panAtDrag_;
 
     QVariantAnimation anim_;
     int animFrom_ = -1, animTo_ = -1, animColor_ = 0;
@@ -138,6 +150,7 @@ private:
     QHash<QString, QPixmap> pieceCache_;
     QRect boardRect_;
     int squareSize_ = 64;
+    int coordGutter_ = 0;
     QPoint boardOrigin_;
 };
 

@@ -8,6 +8,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QSignalBlocker>
 #include <QClipboard>
 #include <QDir>
 #include <QPainter>
@@ -44,6 +45,7 @@
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QLineEdit>
 #include <QtMath>
 #include <functional>
@@ -107,7 +109,7 @@ QString writeTone(const QString& name, double freq, int ms, QObject* parent) {
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), settings_("ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.4 - Chess Arena");
+    setWindowTitle("ArenaGUI 2.0.5 - Chess Arena");
     zob::init();
     eval::init();
 
@@ -198,7 +200,8 @@ void MainWindow::buildUi() {
     evalBar_ = new EvalBar(central);
     boardRow->addWidget(evalBar_);
     board_ = new BoardView(central);
-    boardRow->addWidget(board_, 1, Qt::AlignCenter);
+    board_->setStatusTip(tr("Wheel: zoom board · Middle-drag: pan when zoomed in · Middle double-click: reset view"));
+    boardRow->addWidget(board_, 1);
     root->addLayout(boardRow, 1);
 
     auto* bottomRow = new QHBoxLayout();
@@ -229,12 +232,14 @@ void MainWindow::buildUi() {
         QAction* copyPgnAct = menu.addAction(tr("Copy PGN"));
         menu.addSeparator();
         QAction* clearArrowsAct = menu.addAction(tr("Clear drawn arrows/highlights"));
+        QAction* resetViewAct = menu.addAction(tr("Reset board view"));
         QAction* chosen = menu.exec(pos);
         if (!chosen) return;
         if (chosen == flipAct) { board_->setFlipped(!board_->flipped()); }
         else if (chosen == copyFenAct) { QApplication::clipboard()->setText(game_->fen()); setStatusText(tr("FEN copied.")); }
         else if (chosen == copyPgnAct) { QApplication::clipboard()->setText(game_->pgn()); setStatusText(tr("PGN copied to clipboard.")); }
         else if (chosen == clearArrowsAct) { board_->clearUserAnnotations(); board_->clearArrows(); }
+        else if (chosen == resetViewAct) { board_->resetView(); }
     });
     connect(board_, &BoardView::selectionChanged, this, [this](int) {});
 }
@@ -337,6 +342,12 @@ void MainWindow::buildActions() {
     connect(tourAct, &QAction::triggered, this, &MainWindow::startTournament);
     auto* stopTourAct = new QAction(makeIcon("■", QColor("#ff9b9b")), tr("&Stop tournament"), this);
     connect(stopTourAct, &QAction::triggered, this, &MainWindow::stopTournament);
+
+    auto* resetLayoutAct = make(tr("Reset &panel layout"), "▦", QKeySequence("Ctrl+Shift+L"),
+                                [this]() { resetPanelLayout(); });
+    resetLayoutAct->setStatusTip(tr("Restore the default panel positions and visibility"));
+    resetLayoutAct->setToolTip(tr("Reset panel layout (Ctrl+Shift+L)"));
+    resetLayoutAction_ = resetLayoutAct;
 
     auto* themeAct = new QAction(makeIcon("🎨"), tr("&Appearance…"), this);
     connect(themeAct, &QAction::triggered, this, [this]() {
@@ -457,6 +468,7 @@ void MainWindow::buildActions() {
     engineActions_ << engineMgrAct << analyseAct << hintAct << playEngineAct;
     setProperty("tourAct", QVariant::fromValue(tourAct));
     setProperty("stopTourAct", QVariant::fromValue(stopTourAct));
+    setProperty("resetLayoutAct", QVariant::fromValue(resetLayoutAct));
     setProperty("themeAct", QVariant::fromValue(themeAct));
     setProperty("aboutAct", QVariant::fromValue(aboutAct));
     setProperty("playEngineAct", QVariant::fromValue(playEngineAct));
@@ -634,6 +646,7 @@ void MainWindow::buildToolBar() {
         connect(soundAction_, &QAction::toggled, this, [syncSoundBtn](bool on) { syncSoundBtn(on); });
     tb->addWidget(soundBtn);
     tb->addAction(property("themeAct").value<QAction*>());
+    tb->addAction(property("resetLayoutAct").value<QAction*>());
     tb->addAction(engineActions_.value(0));
 }
 
@@ -889,6 +902,10 @@ void MainWindow::buildDocks() {
             act->setText(dock->windowTitle());
             viewMenu_->addAction(act);
         }
+        if (resetLayoutAction_) {
+            viewMenu_->addSeparator();
+            viewMenu_->addAction(resetLayoutAction_);
+        }
     }
 }
 
@@ -968,6 +985,7 @@ void MainWindow::loadSettings() {
     lastPgnPath_ = settings_.value("lastPgnPath").toString();
     lastPgnGameIndex_ = settings_.value("lastPgnGameIndex", -1).toInt();
     boardFromGame();
+    defaultWindowState_ = saveState();
     restoreGeometry(settings_.value("geometry").toByteArray());
     restoreState(settings_.value("windowState").toByteArray());
     if (evalGraphAct_) evalGraphAct_->setChecked(settings_.value("showEvalGraph", true).toBool());
@@ -989,6 +1007,21 @@ void MainWindow::setPanelVisible(QWidget* w, bool on) {
             if (QWidget* label = form->labelForField(w)) label->setVisible(on);
         }
     }
+}
+
+void MainWindow::resetPanelLayout(bool persist) {
+    if (!defaultWindowState_.isEmpty()) restoreState(defaultWindowState_);
+    auto restoreSection = [this](QAction* act, QWidget* w) {
+        if (!act) return;
+        QSignalBlocker blocker(act);
+        act->setChecked(true);
+        setPanelVisible(w, true);
+    };
+    restoreSection(evalGraphAct_, evalGraph_);
+    restoreSection(capturedAct_, captured_);
+    restoreSection(statsAct_, engineStats_);
+    if (persist) saveSettings();
+    setStatusText(tr("Panel layout restored to defaults."));
 }
 
 void MainWindow::saveSettings() {
@@ -2452,6 +2485,26 @@ void MainWindow::selfTest() {
         QTimer::singleShot(2500, this, [this, id, click]() {
             selftestLog("inner timer fired");
             selftestLog(QString("board size %1x%2 a1=%3,%4,%5,%6").arg(board_->width()).arg(board_->height()).arg(board_->squareRect(makeSquare(0,0)).x()).arg(board_->squareRect(makeSquare(0,0)).y()).arg(board_->squareRect(makeSquare(0,0)).width()).arg(board_->squareRect(makeSquare(0,0)).height()));
+            const int baseSquare = board_->squareRect(makeSquare(4, 4)).width();
+            const QPointF wheelPos(board_->width() / 2.0, board_->height() / 2.0);
+            QWheelEvent zoomIn(wheelPos, board_->mapToGlobal(wheelPos.toPoint()), QPoint(0, 0), QPoint(0, 120),
+                               Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(board_, &zoomIn);
+            selftestLog(QString("board zoom %1 -> %2").arg(baseSquare).arg(board_->squareRect(makeSquare(4, 4)).width()));
+            board_->resetView();
+            selftestLog(QString("board zoom reset -> %1").arg(board_->squareRect(makeSquare(4, 4)).width()));
+            auto* engineDock = findChild<QDockWidget*>("engineDock");
+            auto* moveDock = findChild<QDockWidget*>("moveDock");
+            if (engineDock) engineDock->hide();
+            if (moveDock) addDockWidget(Qt::LeftDockWidgetArea, moveDock);
+            resetPanelLayout(false);
+            selftestLog(QString("layout reset state=%1 engineVisible=%2 moveRight=%3 engineW=%4 moveW=%5 activeMoves=%6")
+                            .arg(defaultWindowState_.isEmpty() ? 0 : 1)
+                            .arg(engineDock && !engineDock->isHidden() ? 1 : 0)
+                            .arg(moveDock && dockWidgetArea(moveDock) == Qt::RightDockWidgetArea ? 1 : 0)
+                            .arg(engineDock ? engineDock->width() : -1)
+                            .arg(moveDock ? moveDock->width() : -1)
+                            .arg(moveDock && moveDock->isVisible() ? 1 : 0));
             board_->grab().save("board.png");
             selftestLog(QString("analysis mode=%1 rows=%2").arg(analysisMode_).arg(analysis_->rowCount()));
             analyseAction_->setChecked(false);

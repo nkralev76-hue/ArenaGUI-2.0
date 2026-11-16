@@ -6,6 +6,8 @@
 
 #include <QMouseEvent>
 
+#include <QWheelEvent>
+
 #include <QPainter>
 
 #include <QPainterPath>
@@ -24,7 +26,12 @@
 
 namespace arena {
 
-
+namespace {
+constexpr qreal kMinZoom = 0.55;
+constexpr qreal kMaxZoom = 2.5;
+constexpr qreal kCoordRatio = 0.34;
+constexpr int kOuterMargin = 4;
+} // namespace
 
 BoardView::BoardView(QWidget* parent) : QWidget(parent) {
 
@@ -250,23 +257,113 @@ void BoardView::refreshLegal() {
 
 void BoardView::geometryCalc() {
 
-    const int margin = 4;
+    const int avail = std::max(1, std::min(width(), height()) - 2 * kOuterMargin);
 
-    const int avail = std::min(width(), height()) - 2 * margin;
+    const qreal ratio = showCoords_ ? kCoordRatio : 0.0;
 
-    squareSize_ = std::max(18, avail / 8);
+    const int baseSquare = std::max(14, qRound(avail / (8.0 + ratio)));
 
-    if (squareSize_ < 24) squareSize_ = std::max(14, avail / 8);
+    squareSize_ = std::max(10, qRound(baseSquare * zoom_));
+
+    coordGutter_ = showCoords_ ? std::max(14, qRound(squareSize_ * kCoordRatio)) : 0;
+
+    clampPan();
+
+}
+
+
+
+void BoardView::clampPan() {
 
     const int boardPx = squareSize_ * 8;
 
-    const int ox = (width() - boardPx) / 2;
+    const int contentW = boardPx + coordGutter_;
 
-    const int oy = (height() - boardPx) / 2;
+    const int contentH = contentW;
 
-    boardOrigin_ = QPoint(ox, oy);
+    int left = (width() - contentW) / 2;
+
+    int top = (height() - contentH) / 2;
+
+    if (contentW <= width() - 2 * kOuterMargin) {
+
+        pan_.setX(0);
+
+    } else {
+
+        left += pan_.x();
+
+        left = std::clamp(left, width() - kOuterMargin - contentW, kOuterMargin);
+
+        pan_.setX(left - (width() - contentW) / 2);
+
+    }
+
+    if (contentH <= height() - 2 * kOuterMargin) {
+
+        pan_.setY(0);
+
+    } else {
+
+        top += pan_.y();
+
+        top = std::clamp(top, height() - kOuterMargin - contentH, kOuterMargin);
+
+        pan_.setY(top - (height() - contentH) / 2);
+
+    }
+
+    boardOrigin_ = QPoint(left + coordGutter_, top);
 
     boardRect_ = QRect(boardOrigin_, QSize(boardPx, boardPx));
+
+}
+
+
+
+void BoardView::resetView() {
+
+    zoom_ = 1.0;
+
+    pan_ = QPoint();
+
+    geometryCalc();
+
+    update();
+
+}
+
+
+
+void BoardView::zoomAt(const QPointF& anchor, qreal factor) {
+
+    geometryCalc();
+
+    const qreal oldSquare = squareSize_;
+
+    if (oldSquare <= 0) return;
+
+    const QPointF boardPoint((anchor.x() - boardOrigin_.x()) / oldSquare,
+
+                             (anchor.y() - boardOrigin_.y()) / oldSquare);
+
+    const qreal next = std::clamp(zoom_ * factor, kMinZoom, kMaxZoom);
+
+    if (qAbs(next - zoom_) < 0.001) return;
+
+    zoom_ = next;
+
+    geometryCalc();
+
+    const QPointF moved(boardOrigin_.x() + boardPoint.x() * squareSize_,
+
+                        boardOrigin_.y() + boardPoint.y() * squareSize_);
+
+    pan_ += (anchor - moved).toPoint();
+
+    clampPan();
+
+    update();
 
 }
 
@@ -862,21 +959,29 @@ void BoardView::drawArrows(QPainter& p) {
 
 void BoardView::drawCoordinates(QPainter& p) {
 
-    if (!showCoords_) return;
+    if (!showCoords_ || coordGutter_ <= 0) return;
 
     const BoardTheme& theme = boardThemeById(themeId_);
+
+    const QColor background = QApplication::palette().color(QPalette::Window);
+
+    QColor color = background.lightness() < 128 ? theme.coord : theme.border;
+
+    color.setAlpha(225);
 
     p.save();
 
     QFont f = font();
 
-    f.setPointSizeF(std::max(6.5, squareSize_ * 0.22));
+    f.setPixelSize(std::max(9, qRound(squareSize_ * 0.24)));
 
     f.setBold(true);
 
     p.setFont(f);
 
-    const int pad = std::max(2, squareSize_ / 14);
+    p.setPen(color);
+
+    const int pad = std::max(1, squareSize_ / 30);
 
     for (int i = 0; i < 8; ++i) {
 
@@ -884,23 +989,19 @@ void BoardView::drawCoordinates(QPainter& p) {
 
         const int rank = flipped_ ? i : 7 - i;
 
-        const QRect fileSq(boardOrigin_.x() + i * squareSize_, boardOrigin_.y() + 7 * squareSize_, squareSize_, squareSize_);
+        const QRect fileRect(boardOrigin_.x() + i * squareSize_, boardOrigin_.y() + 8 * squareSize_,
 
-        const bool fileLight = ((file + (flipped_ ? 7 : 0)) & 1) == 1;
+                             squareSize_, coordGutter_);
 
-        p.setPen(fileLight ? theme.dark : theme.light);
-
-        p.drawText(fileSq.adjusted(pad, 0, -pad, -pad), Qt::AlignRight | Qt::AlignBottom, QString(QChar('a' + file)));
+        p.drawText(fileRect, Qt::AlignHCenter | Qt::AlignVCenter, QString(QChar('a' + file)));
 
 
 
-        const QRect rankSq(boardOrigin_.x(), boardOrigin_.y() + i * squareSize_, squareSize_, squareSize_);
+        const QRect rankRect(boardOrigin_.x() - coordGutter_, boardOrigin_.y() + i * squareSize_,
 
-        const bool rankLight = (((flipped_ ? 7 : 0) + rank) & 1) == 1;
+                            coordGutter_ - pad, squareSize_);
 
-        p.setPen(rankLight ? theme.dark : theme.light);
-
-        p.drawText(rankSq.adjusted(pad, pad, 0, 0), Qt::AlignLeft | Qt::AlignTop, QString::number(rank + 1));
+        p.drawText(rankRect, Qt::AlignRight | Qt::AlignVCenter, QString::number(rank + 1));
 
     }
 
@@ -993,6 +1094,22 @@ void BoardView::mousePressEvent(QMouseEvent* e) {
     }
 
 
+
+    if (e->button() == Qt::MiddleButton) {
+
+        panning_ = true;
+
+        panStart_ = e->pos();
+
+        panAtDrag_ = pan_;
+
+        setCursor(Qt::ClosedHandCursor);
+
+        e->accept();
+
+        return;
+
+    }
 
     const int sq = squareAt(e->pos());
 
@@ -1103,6 +1220,18 @@ void BoardView::mouseMoveEvent(QMouseEvent* e) {
 
     }
 
+    if (panning_) {
+
+        pan_ = panAtDrag_ + (e->pos() - panStart_);
+
+        clampPan();
+
+        update();
+
+        return;
+
+    }
+
     if (rightDrag_) { rightCur_ = e->pos(); update(); return; }
 
     const int sq = squareAt(e->pos());
@@ -1126,6 +1255,18 @@ void BoardView::mouseMoveEvent(QMouseEvent* e) {
 
 
 void BoardView::mouseReleaseEvent(QMouseEvent* e) {
+
+    if (e->button() == Qt::MiddleButton && panning_) {
+
+        panning_ = false;
+
+        unsetCursor();
+
+        update();
+
+        return;
+
+    }
 
     if (e->button() == Qt::RightButton && rightDrag_) {
 
@@ -1218,6 +1359,42 @@ void BoardView::mouseReleaseEvent(QMouseEvent* e) {
     }
 
     update();
+
+}
+
+
+
+void BoardView::mouseDoubleClickEvent(QMouseEvent* e) {
+
+    if (e->button() == Qt::MiddleButton) {
+
+        resetView();
+
+        return;
+
+    }
+
+    QWidget::mouseDoubleClickEvent(e);
+
+}
+
+
+
+void BoardView::wheelEvent(QWheelEvent* e) {
+
+    const int dy = e->angleDelta().y();
+
+    if (dy == 0) {
+
+        e->ignore();
+
+        return;
+
+    }
+
+    zoomAt(e->position(), qPow(1.15, dy / 120.0));
+
+    e->accept();
 
 }
 

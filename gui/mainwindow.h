@@ -53,6 +53,7 @@ private:
     void loadSettings();
     void saveSettings();
     void setPanelVisible(QWidget* w, bool on);
+    void resetPanelLayout(bool persist = true);
 
     void newGameDialog();
     void startGame(const QString& whiteId, bool whiteHuman, const QString& blackId, bool blackHuman,
@@ -195,6 +196,8 @@ private:
     QTimer* flagTimer_ = nullptr;
 
     QSettings settings_;
+    QByteArray defaultWindowState_;
+    QAction* resetLayoutAction_ = nullptr;
     QSoundEffect* moveSound_ = nullptr;
     QSoundEffect* captureSound_ = nullptr;
     QString boardThemeId_ = "marble";
