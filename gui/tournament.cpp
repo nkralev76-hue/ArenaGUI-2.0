@@ -2,6 +2,7 @@
 #include "../engine/book.h"
 
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -14,13 +15,15 @@ namespace arena {
 TournamentRunner::TournamentRunner(const TournamentConfig& config, EngineRegistry* registry, QObject* parent)
     : QObject(parent), config_(config), registry_(registry) {
     stallTimer_.setSingleShot(true);
-    stallTimer_.setInterval(25000);
-    connect(&stallTimer_, &QTimer::timeout, this, [this]() {
-        if (!running_ || !game_ || game_->finished() || pendingSide_ < 0) return;
-        const int side = pendingSide_;
-        pendingSide_ = -1;
-        finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin, tr("Engine did not answer (stall)"));
-    });
+    stallTimer_.setTimerType(Qt::PreciseTimer);
+    stallTimer_.setInterval(60000);
+    connect(&stallTimer_, &QTimer::timeout, this, &TournamentRunner::onStallTimeout);
+    // A slow engine is asked to stop, then gets a short grace period to deliver
+    // its bestmove before the game is forfeited.
+    stallGraceTimer_.setSingleShot(true);
+    stallGraceTimer_.setTimerType(Qt::PreciseTimer);
+    stallGraceTimer_.setInterval(3000);
+    connect(&stallGraceTimer_, &QTimer::timeout, this, &TournamentRunner::onStallGraceTimeout);
     for (const QString& id : config_.engineIds) {
         if (EngineProfile* p = registry_->find(id)) {
             Standing s;
@@ -95,6 +98,8 @@ void TournamentRunner::cleanupGame() {
     if (game_) { game_->deleteLater(); game_ = nullptr; }
     pendingSide_ = -1;
     stallTimer_.stop();
+    stallGraceTimer_.stop();
+    stallGrace_ = false;
     resignStreak_ = drawStreak_ = 0;
     resignSide_ = -1;
     haveMoveEval_ = false;
@@ -219,6 +224,10 @@ bool TournamentRunner::startNextGame() {
         connect(w, &EngineWorker::logLine, this, [this](const QString& t, bool) { emit logMessage(t); });
         connect(w, &EngineWorker::info, this, [this, w, side](const EngineInfo& info) {
             if (!game_ || game_->finished()) return;
+            // Any info line proves the engine is alive; keep the stall watchdog
+            // from firing while it is genuinely thinking.
+            if (!stallGrace_ && side == pendingSide_ && stallTimer_.isActive())
+                stallTimer_.start();
             emit engineThinking(side, w->name(), info);
             if (info.multipv != 1 || info.pv.isEmpty()) return;
             int cp = 0;
@@ -278,10 +287,13 @@ void TournamentRunner::scheduleMove(int side) {
     p.winc = int(game_->timeControl().incMs);
     p.binc = int(game_->timeControl().incMs);
     if (!game_->timeControl().enabled) p.movetime = 3000;
-    // Give a slower engine room to think: allow up to a tenth of its own clock
-    // (capped), instead of declaring a stall after a fixed 25 s.
+    // Allow a slow engine to use up to a quarter of its own clock (plus 5 s),
+    // but never watch it for less than a minute: fast, clock-aware engines can
+    // legitimately think for tens of seconds near the end of a long game.
     const qint64 ownMs = side == WHITE ? whiteMs : blackMs;
-    stallTimer_.setInterval(int(std::clamp<qint64>(ownMs / 10, 25000, 180000)));
+    stallTimer_.setInterval(int(std::clamp<qint64>(ownMs / 4 + 5000, 60000, 600000)));
+    stallGraceTimer_.stop();
+    stallGrace_ = false;
     emit engineSearchStarted(side, w->name(), game_->fen());
     // The worker replays the command set by setPosition() on every go(), so it has
     // to be refreshed for each move - otherwise the engine keeps searching the
@@ -298,6 +310,8 @@ void TournamentRunner::onBestMove(int side, const QString& move, const QString& 
     if (side != pendingSide_) return;
     pendingSide_ = -1;
     stallTimer_.stop();
+    stallGraceTimer_.stop();
+    stallGrace_ = false;
     if (move.isEmpty() || move == "0000" || move == "(none)") {
         // engine gave nothing: treat as loss if it has no legal move
         if (!game_->position().anyLegalMove()) return; // gameEnded handles it
@@ -322,6 +336,30 @@ void TournamentRunner::onEngineDied(int side, const QString& reason) {
     finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin, tr("Engine failure"));
 }
 
+void TournamentRunner::onStallTimeout() {
+    if (!running_ || !game_ || game_->finished() || pendingSide_ < 0 || stallGrace_) return;
+    const int side = pendingSide_;
+    EngineWorker* w = side == WHITE ? white_ : black_;
+    emit logMessage(tr("Engine %1 is still thinking; asking it to finish the move.")
+                        .arg(side == WHITE ? currentWhiteName_ : currentBlackName_));
+    qDebug().noquote() << "[tour] stall watchdog:" << (side == WHITE ? currentWhiteName_ : currentBlackName_)
+                       << "searching =" << (w && w->isSearching()) << "- sending stop, grace 3000 ms";
+    if (w) w->requestStopKeepResult();
+    stallGrace_ = true;
+    stallGraceTimer_.start();
+}
+
+void TournamentRunner::onStallGraceTimeout() {
+    if (!running_ || !game_ || game_->finished() || pendingSide_ < 0) return;
+    const int side = pendingSide_;
+    pendingSide_ = -1;
+    stallGrace_ = false;
+    qDebug().noquote() << "[tour] stall confirmed:" << (side == WHITE ? currentWhiteName_ : currentBlackName_)
+                       << "did not deliver a bestmove after stop";
+    finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin,
+                      tr("Engine did not answer (stall)"));
+}
+
 void TournamentRunner::finishCurrentGame(GameResult result, const QString& reason) {
     if (!game_ || finishing_) return;
     finishing_ = true;
@@ -342,6 +380,7 @@ void TournamentRunner::finishCurrentGame(GameResult result, const QString& reaso
 
     const QString text = finalResult == GameResult::WhiteWin ? "1-0" : finalResult == GameResult::BlackWin ? "0-1" : "1/2-1/2";
     lastSummary_ = QString("%1 vs %2 %3 (%4)").arg(currentWhiteName_, currentBlackName_, text, reason);
+    qDebug().noquote() << "[tour] game" << (gameIndex_ + 1) << "finished:" << text << "-" << reason;
     emit logMessage(tr("Game %1 finished: %2 (%3)").arg(gameIndex_ + 1).arg(text, reason));
     emit gameFinished(gameIndex_ + 1, pgn, lastSummary_);
     emit standingsChanged();

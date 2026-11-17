@@ -177,6 +177,10 @@ void EngineWorker::stop() {
     }
 }
 
+void EngineWorker::requestStopKeepResult() {
+    if (state_ == State::Searching) send("stop");
+}
+
 void EngineWorker::ponderHit() {
     if (state_ == State::Searching && pondering_) {
         pondering_ = false;

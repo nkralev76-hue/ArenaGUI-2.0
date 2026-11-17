@@ -88,6 +88,9 @@ public:
     void setChess960(bool on);
     void go(const GoParams& params);
     void stop();
+    // Like stop(), but keeps the engine's next bestmove: the tournament watchdog
+    // uses it to rescue a slow-but-alive engine without losing its answer.
+    void requestStopKeepResult();
     void ponderHit();
     bool isPondering() const { return pondering_; }
     void setMultiPv(int n);

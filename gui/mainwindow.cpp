@@ -113,7 +113,7 @@ MainWindow::MainWindow(QWidget* parent)
       // The explicit format keeps the settings store switchable: the selftest
       // redirects it to a throwaway INI file, normal runs use the native store.
       settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.7 - Chess Arena");
+    setWindowTitle("ArenaGUI 2.0.8 - Chess Arena");
     zob::init();
     eval::init();
 
@@ -2345,7 +2345,8 @@ void MainWindow::startTournament() {
         }
         analysis_->addInfo(view);
     });
-    connect(tournament_, &TournamentRunner::gameFinished, this, [this](int, const QString&, const QString&) {
+    connect(tournament_, &TournamentRunner::gameFinished, this, [this](int, const QString&, const QString& resultText) {
+        if (!resultText.isEmpty()) setStatusText(resultText);
         moveList_->setGame(game_);
         analysis_->endSession();
     });

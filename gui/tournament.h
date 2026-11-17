@@ -95,6 +95,8 @@ private:
     void finishCurrentGame(GameResult result, const QString& reason);
     void onBestMove(int side, const QString& move, const QString& ponder);
     void onEngineDied(int side, const QString& reason);
+    void onStallTimeout();
+    void onStallGraceTimeout();
     void scheduleMove(int side);
     void handleBookOpening(Game& game);
     Standing& standingFor(const QString& id);
@@ -116,6 +118,8 @@ private:
     QString lastSummary_;
     QTimer restartTimer_;
     QTimer stallTimer_;
+    QTimer stallGraceTimer_;
+    bool stallGrace_ = false;
     std::mt19937 rng_{std::random_device{}()};
     Book book_;
     int resignStreak_ = 0, drawStreak_ = 0;
