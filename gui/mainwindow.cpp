@@ -113,7 +113,7 @@ MainWindow::MainWindow(QWidget* parent)
       // The explicit format keeps the settings store switchable: the selftest
       // redirects it to a throwaway INI file, normal runs use the native store.
       settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.6 - Chess Arena");
+    setWindowTitle("ArenaGUI 2.0.7 - Chess Arena");
     zob::init();
     eval::init();
 
