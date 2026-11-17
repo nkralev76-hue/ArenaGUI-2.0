@@ -113,7 +113,7 @@ MainWindow::MainWindow(QWidget* parent)
       // The explicit format keeps the settings store switchable: the selftest
       // redirects it to a throwaway INI file, normal runs use the native store.
       settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.9 - Chess Arena");
+    setWindowTitle("ArenaGUI 2.0.10 - Chess Arena");
     zob::init();
     eval::init();
 
@@ -1683,8 +1683,14 @@ void MainWindow::updateEvalFromInfo(int side, const EngineInfo& info) {
     // fills the bar as if White were winning.
     const int signedMate = info.hasMate ? (signedCp > 0 ? std::abs(info.mate) : -std::abs(info.mate)) : 0;
     evalBar_->setEval(signedCp, info.hasMate, signedMate);
-    if (game_) {
-        const int ply = game_->currentPly();
+    // During a tournament the active position belongs to the tournament's
+    // game, not to the main window's game_, which stays where the user left it.
+    Game* evalGame = game_;
+    if (tournamentRunning) {
+        if (Game* tg = tournament_->currentGame()) evalGame = tg;
+    }
+    if (evalGame) {
+        const int ply = evalGame->currentPly();
         if (ply >= 0 && ply < evalHistory_.size()) evalHistory_[ply] = signedCp;
         else if (ply >= 0) { evalHistory_.resize(ply + 1, signedCp); evalHistory_[ply] = signedCp; }
         if (evalGraph_) evalGraph_->setHistory(evalHistory_, ply);
@@ -2296,6 +2302,10 @@ void MainWindow::startTournament() {
         if (auto* tg = tournament_->currentGame()) {
             moveList_->setGame(tg);
             moveList_->refresh();
+            // Each tournament game gets a fresh evaluation history; otherwise
+            // the graph kept the previous game's scores (or the main board's).
+            evalHistory_ = QVector<int>(tg->ply() + 1, 0);
+            if (evalGraph_) evalGraph_->setHistory(evalHistory_, tg->currentPly());
         }
     });
     connect(tournament_, &TournamentRunner::progress, this, [this](int done, int total) {
@@ -2321,6 +2331,19 @@ void MainWindow::startTournament() {
             else
                 engineStats_->setPosition(p, -1);
         }
+        // Keep the graph in sync with the tournament's own game. The main
+        // window's game_ stays on its own position during a tournament, so
+        // indexing the history by game_->currentPly() left the marker at the
+        // first move forever.
+        if (evalGraph_) {
+            if (Game* tg = (tournament_ ? tournament_->currentGame() : nullptr)) {
+                const int need = tg->ply() + 1;
+                if (evalHistory_.isEmpty()) evalHistory_ = {0};
+                if (evalHistory_.size() < need) evalHistory_.resize(need, evalHistory_.last());
+                else if (evalHistory_.size() > need) evalHistory_.resize(need);
+                evalGraph_->setHistory(evalHistory_, tg->currentPly());
+            }
+        }
     });
     connect(tournament_, &TournamentRunner::engineSearchStarted, this, [this](int side, const QString& name, const QString& fen) {
         Position p;
@@ -2335,7 +2358,7 @@ void MainWindow::startTournament() {
         analysis_->beginSession(tr("%1 · %2 to move").arg(name, side == WHITE ? tr("White") : tr("Black")), 1);
     });
     connect(tournament_, &TournamentRunner::engineThinking, this, [this](int side, const QString&, const arena::EngineInfo& info) {
-        updateEvalFromInfo(side, info);
+        if (info.multipv == 1) updateEvalFromInfo(side, info);
         // The panel always shows the score from White's point of view, so the number
         // does not flip sign every time the other engine takes over the search.
         EngineInfo view = info;
