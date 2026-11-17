@@ -3,6 +3,7 @@
 #include "piecepainter.h"
 
 #include <QPainter>
+#include <QPainterPath>
 #include <QHeaderView>
 #include <QMenu>
 #include <QInputDialog>
@@ -628,58 +629,172 @@ void EvalGraphWidget::clear() { evalsCp_.clear(); currentPly_ = 0; update(); }
 void EvalGraphWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF r = rect().adjusted(2, 2, -2, -2);
+
+    // Rounded card with a soft vertical gradient, so the graph reads as a
+    // finished widget instead of a plain dark rectangle.
+    const QRectF card = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    constexpr qreal corner = 8.0;
+    QLinearGradient cardBg(card.topLeft(), card.bottomLeft());
+    cardBg.setColorAt(0.0, QColor("#1d2430"));
+    cardBg.setColorAt(0.5, QColor("#151a23"));
+    cardBg.setColorAt(1.0, QColor("#10141b"));
     p.setPen(Qt::NoPen);
-    p.setBrush(QColor(20, 24, 32, 220));
-    p.drawRect(r);
+    p.setBrush(cardBg);
+    p.drawRoundedRect(card, corner, corner);
 
-    const double midY = r.center().y();
-    p.setPen(QPen(QColor(255, 255, 255, 50), 1));
-    p.drawLine(QPointF(r.left(), midY), QPointF(r.right(), midY));
-
-    if (evalsCp_.size() < 2) {
-        p.setPen(QPen(QColor(255, 255, 255, 80), 1));
+    // Leave a narrow gutter on the right for the scale labels. The widget keeps
+    // its previous size; only the internal drawing area changes.
+    const QRectF plot = card.adjusted(8.0, 8.0, -27.0, -8.0);
+    if (plot.width() < 20.0 || plot.height() < 20.0) {
+        p.setPen(QPen(QColor(255, 255, 255, 32), 1));
         p.setBrush(Qt::NoBrush);
-        p.drawRect(r);
+        p.drawRoundedRect(card, corner, corner);
         return;
     }
 
-    auto mapY = [&](int cp) -> double {
-        double v = std::clamp(double(cp), -1000.0, 1000.0) / 1000.0; // +1 white top
-        return midY - v * (r.height() / 2.0 - 2.0);
+    // Very subtle warm/cool tint: white's half on top, black's below.
+    QLinearGradient tint(plot.topLeft(), plot.bottomLeft());
+    tint.setColorAt(0.0, QColor(246, 238, 214, 10));
+    tint.setColorAt(0.48, QColor(0, 0, 0, 0));
+    tint.setColorAt(1.0, QColor(96, 124, 170, 18));
+    p.fillRect(plot, tint);
+
+    const double midY = plot.center().y();
+    auto yForCp = [&](int cp) -> double {
+        const double v = std::clamp(double(cp), -1000.0, 1000.0) / 1000.0;
+        return midY - v * (plot.height() / 2.0 - 3.0);
     };
-    const int n = evalsCp_.size();
-    const double dx = r.width() / double(std::max(1, n - 1));
-    QPolygonF poly;
-    for (int i = 0; i < n; ++i) poly << QPointF(r.left() + dx * i, mapY(evalsCp_[i]));
 
-    // fill advantage areas subtly
-    QPolygonF whiteFill = poly;
-    whiteFill << QPointF(poly.back().x(), midY) << QPointF(poly.front().x(), midY);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(240, 240, 235, 35));
-    p.drawPolygon(whiteFill);
-    QPolygonF blackFill = poly;
-    blackFill << QPointF(poly.back().x(), midY) << QPointF(poly.front().x(), midY);
-    p.setBrush(QColor(60, 70, 90, 45));
-    p.drawPolygon(blackFill);
-
-    p.setPen(QPen(QColor("#e0a94a"), 1.5));
-    p.setBrush(Qt::NoBrush);
-    p.drawPolyline(poly);
-
-    if (currentPly_ >= 0 && currentPly_ < n) {
-        const double x = r.left() + dx * currentPly_;
-        p.setPen(QPen(QColor(255, 255, 255, 70), 1, Qt::DashLine));
-        p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()));
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#f2c46a"));
-        p.drawEllipse(QPointF(x, mapY(evalsCp_[currentPly_])), 3.0, 3.0);
+    // Pawn scale with a slightly stronger centre line. The edges of the plot
+    // stand for +/-10 pawns; labelling those too would only crowd the corners.
+    struct Tick { int cp; const char* text; };
+    static const Tick ticks[] = {{500, "+5"}, {0, "0"}, {-500, "-5"}};
+    QFont tickFont = p.font();
+    tickFont.setPixelSize(9);
+    for (const Tick& t : ticks) {
+        const double y = yForCp(t.cp);
+        p.setPen(QPen(QColor(255, 255, 255, t.cp == 0 ? 52 : 20), 1));
+        p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+        p.setFont(tickFont);
+        p.setPen(QColor(255, 255, 255, t.cp == 0 ? 110 : 70));
+        p.drawText(QRectF(plot.right() + 5.0, y - 6.0, card.right() - plot.right() - 9.0, 12.0),
+                   Qt::AlignRight | Qt::AlignVCenter, QString::fromLatin1(t.text));
     }
 
-    p.setPen(QPen(QColor(255, 255, 255, 80), 1));
+    const int n = evalsCp_.size();
+    const bool noData = n < 2 || std::all_of(evalsCp_.begin(), evalsCp_.end(),
+                                             [](int v) { return v == 0; });
+    if (noData) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(224, 169, 74, 170));
+        p.drawEllipse(QPointF(plot.center().x(), midY), 3.0, 3.0);
+        QFont f = p.font();
+        f.setPixelSize(9);
+        p.setFont(f);
+        p.setPen(QColor(255, 255, 255, 90));
+        const QString hint = QFontMetrics(f).elidedText(
+            tr("waiting for evaluation"), Qt::ElideRight, int(plot.width() - 10.0));
+        p.drawText(QRectF(plot.left(), midY - 19.0, plot.width(), 13.0),
+                   Qt::AlignHCenter | Qt::AlignVCenter, hint);
+        p.setPen(QPen(QColor(255, 255, 255, 32), 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(card, corner, corner);
+        return;
+    }
+
+    QVector<QPointF> pts;
+    pts.reserve(n);
+    const double dx = plot.width() / double(n - 1);
+    for (int i = 0; i < n; ++i)
+        pts.push_back(QPointF(plot.left() + dx * i, yForCp(evalsCp_[i])));
+
+    // When the user browses an older move, only the played part is highlighted;
+    // the remaining history stays faint.
+    int vis = currentPly_;
+    if (vis < 0 || vis >= n) vis = n - 1;
+
+    QPainterPath curve;
+    curve.moveTo(pts.front());
+    for (int i = 1; i <= vis; ++i) curve.lineTo(pts[i]);
+
+    if (vis > 0) {
+        QPainterPath area = curve;
+        area.lineTo(pts[vis].x(), midY);
+        area.lineTo(pts.front().x(), midY);
+        area.closeSubpath();
+
+        // Fill above/below the centre line separately, so the area genuinely
+        // shows who is better instead of the two fills covering each other.
+        p.save();
+        p.setClipRect(QRectF(plot.left(), plot.top(), plot.width(), midY - plot.top()));
+        QLinearGradient whiteFill(plot.topLeft(), QPointF(plot.left(), midY));
+        whiteFill.setColorAt(0.0, QColor(245, 240, 225, 74));
+        whiteFill.setColorAt(1.0, QColor(245, 240, 225, 10));
+        p.fillPath(area, whiteFill);
+        p.restore();
+
+        p.save();
+        p.setClipRect(QRectF(plot.left(), midY, plot.width(), plot.bottom() - midY));
+        QLinearGradient blackFill(QPointF(plot.left(), midY), plot.bottomLeft());
+        blackFill.setColorAt(0.0, QColor(96, 124, 170, 10));
+        blackFill.setColorAt(1.0, QColor(96, 124, 170, 70));
+        p.fillPath(area, blackFill);
+        p.restore();
+    }
+
+    p.save();
+    p.setClipRect(plot);
+
+    if (vis < n - 1) {
+        QPainterPath future;
+        future.moveTo(pts.front());
+        for (int i = 1; i < n; ++i) future.lineTo(pts[i]);
+        QPen dim(QColor(224, 169, 74, 62), 1.4);
+        dim.setCapStyle(Qt::RoundCap);
+        dim.setJoinStyle(Qt::RoundJoin);
+        p.setPen(dim);
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(future);
+    }
+
+    if (vis > 0) {
+        QPen glow(QColor(232, 180, 90, 40), 5.0);
+        glow.setCapStyle(Qt::RoundCap);
+        glow.setJoinStyle(Qt::RoundJoin);
+        p.setPen(glow);
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(curve);
+
+        QLinearGradient lineGrad(plot.topLeft(), plot.topRight());
+        lineGrad.setColorAt(0.0, QColor("#c9973f"));
+        lineGrad.setColorAt(0.55, QColor("#e8b45a"));
+        lineGrad.setColorAt(1.0, QColor("#f6d489"));
+        QPen line(QBrush(lineGrad), 1.9);
+        line.setCapStyle(Qt::RoundCap);
+        line.setJoinStyle(Qt::RoundJoin);
+        p.setPen(line);
+        p.drawPath(curve);
+    }
+
+    // Current move: a faint cursor plus a small warm glow on the point itself.
+    const QPointF dot(pts[vis].x(), pts[vis].y());
+    p.setPen(QPen(QColor(255, 255, 255, 26), 1, Qt::DashLine));
+    p.drawLine(QPointF(dot.x(), plot.top()), QPointF(dot.x(), plot.bottom()));
+    QRadialGradient halo(dot, 8.0);
+    halo.setColorAt(0.0, QColor(255, 210, 120, 150));
+    halo.setColorAt(0.55, QColor(255, 190, 90, 55));
+    halo.setColorAt(1.0, QColor(255, 190, 90, 0));
+    p.setPen(Qt::NoPen);
+    p.setBrush(halo);
+    p.drawEllipse(dot, 8.0, 8.0);
+    p.setBrush(QColor("#ffd479"));
+    p.setPen(QPen(QColor(255, 248, 225, 190), 1));
+    p.drawEllipse(dot, 3.2, 3.2);
+    p.restore();
+
+    p.setPen(QPen(QColor(255, 255, 255, 34), 1));
     p.setBrush(Qt::NoBrush);
-    p.drawRect(r);
+    p.drawRoundedRect(card, corner, corner);
 }
 
 // ---------------------------------------------------------------- captured

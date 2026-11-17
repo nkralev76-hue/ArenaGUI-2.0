@@ -113,7 +113,7 @@ MainWindow::MainWindow(QWidget* parent)
       // The explicit format keeps the settings store switchable: the selftest
       // redirects it to a throwaway INI file, normal runs use the native store.
       settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.8 - Chess Arena");
+    setWindowTitle("ArenaGUI 2.0.9 - Chess Arena");
     zob::init();
     eval::init();
 
@@ -702,7 +702,7 @@ void MainWindow::buildDocks() {
     form->addRow(stopBtn);
 
     evalGraph_ = new EvalGraphWidget(enginePanel);
-    evalGraph_->setToolTip(tr("Evaluation graph (experimental)"));
+    evalGraph_->setToolTip(tr("Evaluation history for the current game"));
     form->addRow(tr("Eval graph"), evalGraph_);
     captured_ = new CapturedPiecesWidget(enginePanel);
     captured_->setToolTip(tr("Captured pieces (experimental)"));
