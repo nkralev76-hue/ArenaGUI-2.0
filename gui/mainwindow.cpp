@@ -756,7 +756,6 @@ void MainWindow::buildDocks() {
         dbGamesFilter_->setPlaceholderText(tr("Filter by player or year…"));
         connect(dbGamesFilter_, &QLineEdit::textChanged, this, [this]() { refreshDbGamesList(); });
         auto* clearBtn = new QPushButton(tr("Clear"), w);
-        clearBtn->setFixedWidth(60);
         connect(clearBtn, &QPushButton::clicked, this, [this]() { if (dbGamesFilter_) dbGamesFilter_->clear(); });
         auto* filterRow = new QHBoxLayout();
         filterRow->setContentsMargins(0,0,0,0);
