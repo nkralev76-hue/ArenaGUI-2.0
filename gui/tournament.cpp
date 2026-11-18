@@ -44,25 +44,29 @@ Standing& TournamentRunner::standingFor(const QString& id) {
 
 void TournamentRunner::buildPairings() {
     pairings_.clear();
-    QVector<QString> ids = config_.engineIds;
+    const QVector<QString> ids = config_.engineIds;
+
+    // Collect one match per opponent pairing and shuffle only those. Expanding
+    // the colour-reversed game directly afterwards guarantees that consecutive
+    // games always swap colours. Shuffling the full list (both colours mixed)
+    // let a tournament start with several games where the same engine had White.
+    QVector<Pairing> matches;
     for (int cycle = 0; cycle < std::max(1, config_.cycles); ++cycle) {
         if (config_.format == TournamentFormat::Gauntlet) {
             const QString anchor = ids.front();
-            for (int i = 1; i < ids.size(); ++i) {
-                pairings_.push_back({anchor, ids[i]});
-                if (config_.swapColors) pairings_.push_back({ids[i], anchor});
-            }
+            for (int i = 1; i < ids.size(); ++i) matches.push_back({anchor, ids[i]});
         } else {
             for (int i = 0; i < ids.size(); ++i) {
-                for (int j = i + 1; j < ids.size(); ++j) {
-                    pairings_.push_back({ids[i], ids[j]});
-                    if (config_.swapColors) pairings_.push_back({ids[j], ids[i]});
-                }
+                for (int j = i + 1; j < ids.size(); ++j) matches.push_back({ids[i], ids[j]});
             }
         }
     }
-    // shuffle so colors/opponents vary when repeated
-    std::shuffle(pairings_.begin(), pairings_.end(), rng_);
+    std::shuffle(matches.begin(), matches.end(), rng_);
+
+    for (const Pairing& m : matches) {
+        pairings_.push_back({m.whiteId, m.blackId});
+        if (config_.swapColors) pairings_.push_back({m.blackId, m.whiteId});
+    }
 }
 
 void TournamentRunner::start() {
