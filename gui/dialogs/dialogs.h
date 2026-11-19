@@ -146,6 +146,8 @@ public:
 
 private:
     EngineRegistry* registry_;
+    QComboBox* name_;
+    QLabel* nameHint_;
     QListWidget* engines_;
     QComboBox* format_;
     QSpinBox* cycles_;

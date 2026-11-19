@@ -19,6 +19,7 @@ namespace arena {
 enum class TournamentFormat { RoundRobin, Gauntlet };
 
 struct TournamentConfig {
+    QString name;
     QStringList engineIds;
     TournamentFormat format = TournamentFormat::RoundRobin;
     int cycles = 1;
@@ -33,6 +34,7 @@ struct TournamentConfig {
     int bookPlies = 8; // opening plies (half-moves) to take from book at game start
     const PgnBook* pgnBook = nullptr; // optional user repertoire, preferred over the built-in book
     const PolyglotBook* polyglotBook = nullptr; // optional Polyglot .bin book, highest priority
+    QString pgnBookPath; // saved repertoire path, used when a tournament is resumed
     QString pgnFile;
     int multiPv = 1;
 };
@@ -56,6 +58,14 @@ struct Pairing {
     QString whiteId, blackId;
 };
 
+// Everything needed to continue a tournament on another day.
+struct TournamentSave {
+    TournamentConfig config;
+    QVector<Pairing> pairings;
+    QVector<Standing> standings;
+    int gameIndex = 0;
+};
+
 class TournamentRunner : public QObject {
     Q_OBJECT
 public:
@@ -63,8 +73,18 @@ public:
     ~TournamentRunner() override;
 
     void start();
+    void resumeFromSave(const TournamentSave& save);
     void stop();
     bool running() const { return running_; }
+
+    // Tournament persistence. Saves live next to the PGN files so a tournament
+    // can be continued on another day.
+    static QString tournamentsDir();
+    static QString stateFilePath(const QString& name);
+    static QString defaultPgnPath(const QString& name);
+    static QStringList savedTournamentNames();
+    static bool loadSavedTournament(const QString& name, TournamentSave* save, QString* error = nullptr);
+    static bool deleteSavedTournament(const QString& name);
 
     const QVector<Standing>& standings() const { return standings_; }
     int gameNumber() const { return gameIndex_; }
@@ -101,6 +121,8 @@ private:
     void scheduleMove(int side);
     void handleBookOpening(Game& game);
     Standing& standingFor(const QString& id);
+    bool saveState() const;
+    void removeStateFile() const;
     void writePgn(const QString& pgn);
     void cleanupGame();
 
@@ -111,6 +133,7 @@ private:
     int gameIndex_ = 0;
     bool running_ = false;
     bool finishing_ = false;
+    bool resumed_ = false; // pairings and standings come from a saved tournament
     Game* game_ = nullptr;
     EngineWorker* white_ = nullptr;
     EngineWorker* black_ = nullptr;

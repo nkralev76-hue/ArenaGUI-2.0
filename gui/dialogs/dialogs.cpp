@@ -11,9 +11,11 @@
 #include <QPainter>
 #include <QSysInfo>
 #include <QTimer>
+#include <algorithm>
 #include <vector>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
@@ -816,6 +818,19 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
     resize(720, 720);
     auto* root = new QVBoxLayout(this);
 
+    auto* nameBox = new QGroupBox(tr("Tournament"), this);
+    auto* nameLay = new QVBoxLayout(nameBox);
+    name_ = new QComboBox(nameBox);
+    name_->setEditable(true);
+    name_->setInsertPolicy(QComboBox::NoInsert);
+    name_->setPlaceholderText(tr("Tournament name (used for the PGN and the saved state)"));
+    nameHint_ = new QLabel(nameBox);
+    nameHint_->setWordWrap(true);
+    nameHint_->setStyleSheet("color:#8b99ab;font-size:11px;");
+    nameLay->addWidget(name_);
+    nameLay->addWidget(nameHint_);
+    root->addWidget(nameBox);
+
     auto* enginesBox = new QGroupBox(tr("Participants"), this);
     auto* engLay = new QVBoxLayout(enginesBox);
     engines_ = new QListWidget(enginesBox);
@@ -977,8 +992,69 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
                 if (sel.contains(it->data(Qt::UserRole).toString())) it->setCheckState(Qt::Checked);
             }
         }
+        name_->addItems(TournamentRunner::savedTournamentNames());
+        QString lastName = ts.value("tournament/name").toString().trimmed();
+        if (lastName.isEmpty())
+            lastName = QDateTime::currentDateTime().toString(QStringLiteral("'Tournament' yyyy-MM-dd HH-mm"));
+        name_->setCurrentText(lastName);
     }
     updateSummary();
+
+    // Selecting a saved name restores the settings it was played with, so the
+    // tournament continues exactly as it was configured.
+    auto applySaved = [this, updateSummary](const TournamentSave& s) {
+        format_->setCurrentIndex(s.config.format == TournamentFormat::Gauntlet ? 1 : 0);
+        cycles_->setValue(s.config.cycles);
+        swap_->setChecked(s.config.swapColors);
+        useClock_->setChecked(s.config.tc.enabled);
+        if (s.config.tc.baseMs > 0)
+            minutes_->setValue(std::clamp<int>(int(s.config.tc.baseMs / 60000), 1, 180));
+        increment_->setValue(std::clamp<int>(int(s.config.tc.incMs / 1000), 0, 60));
+        resignCp_->setValue(s.config.resignCp);
+        resignMoves_->setValue(s.config.resignMoves);
+        drawCp_->setValue(s.config.drawCp);
+        drawMoves_->setValue(s.config.drawMoves);
+        maxMoves_->setValue(s.config.maxMoves);
+        book_->setChecked(s.config.useOpeningBook);
+        bookPlies_->setValue(s.config.bookPlies);
+        bookPlies_->setEnabled(book_->isChecked());
+        bookFile_->setText(s.config.pgnBookPath);
+        pgn_->setText(s.config.pgnFile);
+        for (int i = 0; i < engines_->count(); ++i) {
+            auto* it = engines_->item(i);
+            it->setCheckState(s.config.engineIds.contains(it->data(Qt::UserRole).toString())
+                                  ? Qt::Checked : Qt::Unchecked);
+        }
+        updateSummary();
+    };
+    auto updateNameHint = [this, applySaved](bool prefill) {
+        const QString name = name_->currentText().trimmed();
+        if (name.isEmpty()) {
+            nameHint_->setText(tr("Give the tournament a name. Its PGN and saved state will use it, so it can be continued later."));
+            nameHint_->setStyleSheet("color:#8b99ab;font-size:11px;");
+            return;
+        }
+        TournamentSave saved;
+        if (TournamentRunner::loadSavedTournament(name, &saved)) {
+            nameHint_->setText(tr("Saved tournament: %1/%2 games played. Starting will offer to resume from the next game.")
+                                   .arg(saved.gameIndex).arg(saved.pairings.size()));
+            nameHint_->setStyleSheet("color:#ffd479;font-size:11px;");
+            if (prefill) applySaved(saved);
+        } else {
+            nameHint_->setText(tr("New tournament. Its PGN and saved state will be named \"%1\".").arg(name));
+            nameHint_->setStyleSheet("color:#8b99ab;font-size:11px;");
+            // The output PGN follows the tournament name while it still lives
+            // in the tournaments folder; a manually chosen PGN is left alone.
+            const QString autoDir = QDir(TournamentRunner::tournamentsDir()).absolutePath();
+            const QString currentPgn = pgn_->text().trimmed();
+            if (currentPgn.isEmpty() || QFileInfo(currentPgn).absolutePath() == autoDir)
+                pgn_->setText(TournamentRunner::defaultPgnPath(name));
+        }
+    };
+    connect(name_, &QComboBox::currentTextChanged, this, [updateNameHint](const QString&) { updateNameHint(false); });
+    connect(name_, qOverload<int>(&QComboBox::activated), this, [updateNameHint](int) { updateNameHint(true); });
+    connect(name_->lineEdit(), &QLineEdit::editingFinished, this, [updateNameHint]() { updateNameHint(true); });
+    updateNameHint(true);
 
     auto* scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
@@ -1015,6 +1091,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
     buttons->button(QDialogButtonBox::Ok)->setProperty("accent", true);
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
         QSettings ts("ArenaGUI", "ArenaGUI");
+        ts.setValue("tournament/name", name_->currentText().trimmed());
         ts.setValue("tournament/format", format_->currentIndex());
         ts.setValue("tournament/cycles", cycles_->value());
         ts.setValue("tournament/swapColors", swap_->isChecked());
@@ -1047,6 +1124,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
 
 TournamentConfig TournamentDialog::config() const {
     TournamentConfig c;
+    c.name = name_ ? name_->currentText().trimmed() : QString();
     for (int i = 0; i < engines_->count(); ++i) {
         if (engines_->item(i)->checkState() == Qt::Checked)
             c.engineIds << engines_->item(i)->data(Qt::UserRole).toString();
@@ -1185,7 +1263,7 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     header->addWidget(logo);
 
     auto* titleBox = new QVBoxLayout();
-    auto* title = new QLabel("<h2>ArenaGUI 2.0.12</h2>", this);
+    auto* title = new QLabel("<h2>ArenaGUI 2.0.13</h2>", this);
     auto* subtitle = new QLabel(tr(
         "<p style='color:#a9b6c7'>A modern chess GUI in the spirit of the classic Arena. "
         "Play, analyse, and run engine tournaments — with a built-in UCI engine.</p>"

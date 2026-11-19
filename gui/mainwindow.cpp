@@ -26,6 +26,7 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QDateTime>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QProgressBar>
@@ -113,7 +114,7 @@ MainWindow::MainWindow(QWidget* parent)
       // The explicit format keeps the settings store switchable: the selftest
       // redirects it to a throwaway INI file, normal runs use the native store.
       settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.12 - Chess Arena");
+    setWindowTitle("ArenaGUI 2.0.13 - Chess Arena");
     zob::init();
     eval::init();
 
@@ -2262,30 +2263,113 @@ void MainWindow::startTournament() {
     TournamentDialog dlg(registry_, this, pgnBookPath_, bookInfo);
     if (dlg.exec() != QDialog::Accepted) return;
     TournamentConfig cfg = dlg.config();
+    if (cfg.name.trimmed().isEmpty())
+        cfg.name = tr("Tournament %1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm"));
 
-    // The dialog can pick its own PGN book; fall back to the one loaded from the Engine menu.
-    const QString chosen = dlg.pgnBookPath();
-    tournamentBookPath_.clear();
-    if (dlg.pgnBookCleared()) {
-        cfg.pgnBook = nullptr;
-    } else if (!chosen.isEmpty() && chosen != pgnBookPath_) {
-        QString err;
-        if (!tournamentBook_.loadFile(chosen, pgnBookPlies_, &err)) {
-            tournamentBook_.clear();
-            QMessageBox::warning(this, tr("Tournament book"),
-                                 err.isEmpty() ? tr("No games could be read from this file.") : err);
-            return;
+    // A save with this name means the tournament was interrupted (or the app
+    // was closed) before all games were played.
+    TournamentSave saved;
+    bool resuming = false;
+    QString saveError;
+    if (TournamentRunner::loadSavedTournament(cfg.name, &saved, &saveError)) {
+        QMessageBox box(this);
+        box.setWindowTitle(tr("Tournament"));
+        box.setIcon(QMessageBox::Question);
+        box.setText(tr("A saved tournament named \"%1\" was found.").arg(saved.config.name));
+        box.setInformativeText(tr("%1 of %2 games have been played. Continue from the next unplayed game, or start over from the beginning?")
+                                   .arg(saved.gameIndex).arg(saved.pairings.size()));
+        auto* resumeButton = box.addButton(tr("Resume"), QMessageBox::AcceptRole);
+        auto* restartButton = box.addButton(tr("Start over"), QMessageBox::DestructiveRole);
+        box.addButton(QMessageBox::Cancel);
+        box.setDefaultButton(resumeButton);
+        box.exec();
+        // Closing the dialog with X or Escape must not silently wipe the save.
+        QAbstractButton* clicked = box.clickedButton();
+        if (clicked != resumeButton && clicked != restartButton) return;
+        if (clicked == resumeButton) {
+            cfg = saved.config;
+            resuming = true;
+        } else {
+            TournamentRunner::deleteSavedTournament(cfg.name);
+            // Start over with the same name wipes the automatic PGN too, so the
+            // new run does not append duplicate games. A manually chosen PGN is
+            // left untouched.
+            const QString autoPgn = TournamentRunner::defaultPgnPath(cfg.name);
+            if (!cfg.pgnFile.trimmed().isEmpty() &&
+                QString::compare(QDir::cleanPath(QFileInfo(cfg.pgnFile).absoluteFilePath()),
+                                 QDir::cleanPath(QFileInfo(autoPgn).absoluteFilePath()),
+                                 Qt::CaseInsensitive) == 0)
+                QFile::remove(cfg.pgnFile);
         }
-        tournamentBookPath_ = chosen;
-        cfg.pgnBook = &tournamentBook_;
-    } else if (!pgnBook_.isEmpty()) {
-        cfg.pgnBook = &pgnBook_;
+    } else if (QFile::exists(TournamentRunner::stateFilePath(cfg.name))) {
+        const auto answer = QMessageBox::warning(
+            this, tr("Tournament"),
+            tr("A saved tournament with this name exists but could not be read:\n%1\n\nStarting now will overwrite it. Continue?")
+                .arg(saveError),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes) return;
+        TournamentRunner::deleteSavedTournament(cfg.name);
+    }
+
+    // Resolve the opening book. A resumed tournament uses the book recorded in
+    // its save, not whatever happens to be selected in the dialog now.
+    tournamentBookPath_.clear();
+    if (resuming) {
+        cfg.pgnBook = nullptr;
+        if (!cfg.pgnBookPath.isEmpty()) {
+            QString err;
+            if (tournamentBook_.loadFile(cfg.pgnBookPath, pgnBookPlies_, &err)) {
+                tournamentBookPath_ = cfg.pgnBookPath;
+                cfg.pgnBook = &tournamentBook_;
+            } else {
+                QMessageBox::warning(this, tr("Tournament book"),
+                                     tr("The saved opening book could not be loaded:\n%1\n\nThe tournament will continue without it.")
+                                         .arg(err.isEmpty() ? cfg.pgnBookPath : err));
+                cfg.pgnBookPath.clear();
+            }
+        }
+    } else {
+        // The dialog can pick its own PGN book; fall back to the one loaded from the Engine menu.
+        const QString chosen = dlg.pgnBookPath();
+        if (dlg.pgnBookCleared()) {
+            cfg.pgnBook = nullptr;
+        } else if (!chosen.isEmpty() && chosen != pgnBookPath_) {
+            QString err;
+            if (!tournamentBook_.loadFile(chosen, pgnBookPlies_, &err)) {
+                tournamentBook_.clear();
+                QMessageBox::warning(this, tr("Tournament book"),
+                                     err.isEmpty() ? tr("No games could be read from this file.") : err);
+                return;
+            }
+            tournamentBookPath_ = chosen;
+            cfg.pgnBook = &tournamentBook_;
+        } else if (!pgnBook_.isEmpty()) {
+            cfg.pgnBook = &pgnBook_;
+        }
+        cfg.pgnBookPath = !tournamentBookPath_.isEmpty()
+                              ? tournamentBookPath_
+                              : (cfg.pgnBook == &pgnBook_ ? pgnBookPath_ : QString());
     }
     cfg.polyglotBook = polyglotBook_.isLoaded() ? &polyglotBook_ : nullptr;
     if (cfg.engineIds.size() < 2) {
         QMessageBox::information(this, tr("Tournament"), tr("Select at least two engines."));
         return;
     }
+    if (resuming) {
+        QStringList missing;
+        for (const QString& id : cfg.engineIds)
+            if (!registry_->find(id)) missing << id;
+        if (!missing.isEmpty()) {
+            QMessageBox::warning(this, tr("Tournament"),
+                                 tr("The saved tournament uses engines that are not installed:\n%1\n\nAdd them in Engine Manager and try again.")
+                                     .arg(missing.join('\n')));
+            return;
+        }
+    }
+    // Every tournament writes a PGN named after itself unless the user picked
+    // another file explicitly.
+    if (cfg.pgnFile.trimmed().isEmpty())
+        cfg.pgnFile = TournamentRunner::defaultPgnPath(cfg.name);
     stopAll();
     if (tournament_) { tournament_->deleteLater(); tournament_ = nullptr; }
     gameInProgress_ = false;
@@ -2396,9 +2480,15 @@ void MainWindow::startTournament() {
     });
     poll->start();
 
-    standings_->setRowCount(0);
+    if (resuming) {
+        tournament_->resumeFromSave(saved);
+        refreshStandings();
+        tournamentProgress_->setMaximum(saved.pairings.size());
+        tournamentProgress_->setValue(saved.gameIndex);
+    } else {
+        standings_->setRowCount(0);
+    }
     tournament_->start();
-    setStatusText(tr("Tournament running…"));
     moveList_->refresh();
 }
 
