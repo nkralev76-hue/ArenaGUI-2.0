@@ -32,6 +32,7 @@ TournamentRunner::TournamentRunner(const TournamentConfig& config, EngineRegistr
             standings_.push_back(s);
         }
     }
+    sortStandings();
 }
 
 TournamentRunner::~TournamentRunner() { cleanupGame(); }
@@ -40,6 +41,16 @@ Standing& TournamentRunner::standingFor(const QString& id) {
     for (auto& s : standings_) if (s.engineId == id) return s;
     static Standing dummy;
     return dummy;
+}
+
+void TournamentRunner::sortStandings() {
+    std::sort(standings_.begin(), standings_.end(), [](const Standing& a, const Standing& b) {
+        if (a.score() != b.score()) return a.score() > b.score();
+        if (a.wins != b.wins) return a.wins > b.wins;
+        const double ap = a.performance(), bp = b.performance();
+        if (ap != bp) return ap > bp;
+        return a.name.localeAwareCompare(b.name) < 0;
+    });
 }
 
 void TournamentRunner::buildPairings() {
@@ -381,6 +392,9 @@ void TournamentRunner::finishCurrentGame(GameResult result, const QString& reaso
     if (finalResult == GameResult::WhiteWin) { w.wins++; b.losses++; }
     else if (finalResult == GameResult::BlackWin) { b.wins++; w.losses++; }
     else { w.draws++; b.draws++; }
+
+    // Rank by tournament points first; wins and performance break ties.
+    sortStandings();
 
     const QString text = finalResult == GameResult::WhiteWin ? "1-0" : finalResult == GameResult::BlackWin ? "0-1" : "1/2-1/2";
     lastSummary_ = QString("%1 vs %2 %3 (%4)").arg(currentWhiteName_, currentBlackName_, text, reason);

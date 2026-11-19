@@ -91,6 +91,7 @@ signals:
 
 private:
     void buildPairings();
+    void sortStandings();
     bool startNextGame();
     void finishCurrentGame(GameResult result, const QString& reason);
     void onBestMove(int side, const QString& move, const QString& ponder);

@@ -113,7 +113,7 @@ MainWindow::MainWindow(QWidget* parent)
       // The explicit format keeps the settings store switchable: the selftest
       // redirects it to a throwaway INI file, normal runs use the native store.
       settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.11 - Chess Arena");
+    setWindowTitle("ArenaGUI 2.0.12 - Chess Arena");
     zob::init();
     eval::init();
 
@@ -859,11 +859,12 @@ void MainWindow::buildDocks() {
     tournamentProgress_ = new QProgressBar(tourWidget);
     tournamentProgress_->setTextVisible(true);
     standings_ = new QTableWidget(tourWidget);
-    standings_->setColumnCount(5);
-    standings_->setHorizontalHeaderLabels({tr("Engine"), tr("G"), tr("W"), tr("D"), tr("L")});
+    standings_->setColumnCount(6);
+    standings_->setHorizontalHeaderLabels({tr("Engine"), tr("Pts"), tr("G"), tr("W"), tr("D"), tr("L")});
+    standings_->horizontalHeaderItem(1)->setToolTip(tr("Tournament points: win = 1, draw = 0.5. Ranking: points, then wins, then performance."));
     auto* standingsHeader = standings_->horizontalHeader();
     standingsHeader->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int c = 1; c < 5; ++c) standingsHeader->setSectionResizeMode(c, QHeaderView::ResizeToContents);
+    for (int c = 1; c < 6; ++c) standingsHeader->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     standingsHeader->setDefaultAlignment(Qt::AlignCenter);
     standingsHeader->setMinimumSectionSize(36);
     standings_->setMinimumWidth(280);
@@ -2438,10 +2439,18 @@ void MainWindow::refreshStandings() {
             item->setTextAlignment(Qt::AlignCenter);
             return item;
         };
-        standings_->setItem(i, 1, centred(s.games));
-        standings_->setItem(i, 2, centred(s.wins));
-        standings_->setItem(i, 3, centred(s.draws));
-        standings_->setItem(i, 4, centred(s.losses));
+        auto centredText = [](const QString& text) {
+            auto* item = new QTableWidgetItem(text);
+            item->setTextAlignment(Qt::AlignCenter);
+            return item;
+        };
+        QString pts = QString::number(s.score(), 'f', 1);
+        if (pts.endsWith(".0")) pts.chop(2);
+        standings_->setItem(i, 1, centredText(pts));
+        standings_->setItem(i, 2, centred(s.games));
+        standings_->setItem(i, 3, centred(s.wins));
+        standings_->setItem(i, 4, centred(s.draws));
+        standings_->setItem(i, 5, centred(s.losses));
     }
 }
 
