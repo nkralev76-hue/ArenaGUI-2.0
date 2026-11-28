@@ -31,6 +31,8 @@ class QMenu;
 
 namespace arena {
 
+class UpdateChecker;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -104,6 +106,8 @@ private:
     void offerDraw();
     void startTournament();
     void stopTournament();
+    void checkForUpdates(bool manual);
+    void maybeAutoCheckUpdates();
     void refreshStandings();
     void refreshDbGamesList();
     void restoreLastPgnDb();
@@ -127,6 +131,7 @@ private:
     BoardView* board_ = nullptr;
     EngineRegistry* registry_ = nullptr;
     TournamentRunner* tournament_ = nullptr;
+    UpdateChecker* updateChecker_ = nullptr;
     EngineWorker* whiteEngine_ = nullptr;
     EngineWorker* blackEngine_ = nullptr;
     EngineWorker* analyser_ = nullptr;

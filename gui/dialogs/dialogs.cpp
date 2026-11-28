@@ -4,6 +4,7 @@
 #include "../core/chess.h"
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QFile>
 #include <QIcon>
 #include <QListView>
@@ -1263,7 +1264,8 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     header->addWidget(logo);
 
     auto* titleBox = new QVBoxLayout();
-    auto* title = new QLabel("<h2>ArenaGUI 2.0.14</h2>", this);
+    auto* title = new QLabel(QStringLiteral("<h2>ArenaGUI %1</h2>")
+                                 .arg(QCoreApplication::applicationVersion()), this);
     auto* subtitle = new QLabel(tr(
         "<p style='color:#a9b6c7'>A modern chess GUI in the spirit of the classic Arena. "
         "Play, analyse, and run engine tournaments — with a built-in UCI engine.</p>"

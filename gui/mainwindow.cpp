@@ -3,6 +3,7 @@
 #include "piecepainter.h"
 #include "openings.h"
 #include "theme.h"
+#include "updatechecker.h"
 #include "../engine/eval.h"
 
 #include <QAction>
@@ -27,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QProgressBar>
@@ -114,7 +116,8 @@ MainWindow::MainWindow(QWidget* parent)
       // The explicit format keeps the settings store switchable: the selftest
       // redirects it to a throwaway INI file, normal runs use the native store.
       settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
-    setWindowTitle("ArenaGUI 2.0.14 - Chess Arena");
+    setWindowTitle(QStringLiteral("ArenaGUI %1 - Chess Arena")
+                       .arg(QCoreApplication::applicationVersion()));
     zob::init();
     eval::init();
 
@@ -172,6 +175,7 @@ MainWindow::MainWindow(QWidget* parent)
     updateTurnIndicator();
     setStatusText(tr("Ready — press New Game (Ctrl+N) to start."));
     restoreLastPgnDb();
+    QTimer::singleShot(3000, this, &MainWindow::maybeAutoCheckUpdates);
 }
 
 MainWindow::~MainWindow() {
@@ -387,6 +391,8 @@ void MainWindow::buildActions() {
         board_->setPieceSetScale(pieceScale_ / 100.0);
         saveSettings();
     });
+    auto* updateAct = new QAction(tr("Check for &updates…"), this);
+    connect(updateAct, &QAction::triggered, this, [this]() { checkForUpdates(true); });
     auto* aboutAct = new QAction(tr("&About ArenaGUI"), this);
     connect(aboutAct, &QAction::triggered, this, [this]() { AboutDialog(this).exec(); });
 
@@ -475,6 +481,7 @@ void MainWindow::buildActions() {
     setProperty("stopTourAct", QVariant::fromValue(stopTourAct));
     setProperty("resetLayoutAct", QVariant::fromValue(resetLayoutAct));
     setProperty("themeAct", QVariant::fromValue(themeAct));
+    setProperty("updateAct", QVariant::fromValue(updateAct));
     setProperty("aboutAct", QVariant::fromValue(aboutAct));
     setProperty("playEngineAct", QVariant::fromValue(playEngineAct));
     setProperty("flipAct", QVariant::fromValue(flipAct));
@@ -606,6 +613,8 @@ void MainWindow::buildMenus() {
     viewMenu->addAction(property("themeAct").value<QAction*>());
 
     auto* helpMenu = menuBar()->addMenu(tr("&Help"));
+    helpMenu->addAction(property("updateAct").value<QAction*>());
+    helpMenu->addSeparator();
     helpMenu->addAction(property("aboutAct").value<QAction*>());
 }
 
@@ -1057,6 +1066,76 @@ void MainWindow::saveSettings() {
     settings_.setValue("lastPgnGameIndex", dbGameIndex_);
     settings_.setValue("geometry", saveGeometry());
     settings_.setValue("windowState", saveState());
+}
+
+void MainWindow::checkForUpdates(bool manual) {
+    if (!updateChecker_) {
+        updateChecker_ = new UpdateChecker(this);
+
+        connect(updateChecker_, &UpdateChecker::updateAvailable, this,
+                [this](const QString& version, const QString& releaseUrl,
+                       const QString& downloadUrl, const QString& notes, bool wasManual) {
+            if (!wasManual && settings_.value("update/skippedVersion").toString() == version)
+                return;
+            const QString current = QCoreApplication::applicationVersion();
+            QMessageBox box(this);
+            box.setWindowTitle(tr("Update available"));
+            box.setIcon(QMessageBox::Information);
+            box.setTextFormat(Qt::RichText);
+            box.setText(tr("<b>ArenaGUI %1</b> is available — you are using %2.")
+                            .arg(version.toHtmlEscaped(), current.toHtmlEscaped()));
+            if (!notes.trimmed().isEmpty()) box.setDetailedText(notes.trimmed());
+            QPushButton* download = box.addButton(tr("Download"), QMessageBox::AcceptRole);
+            box.addButton(tr("Later"), QMessageBox::RejectRole);
+            box.exec();
+            if (box.clickedButton() == download) {
+                QDesktopServices::openUrl(QUrl(downloadUrl.isEmpty() ? releaseUrl : downloadUrl));
+            } else if (!wasManual) {
+                // Remember the dismissal so the daily background check does not
+                // keep asking about the same release.
+                settings_.setValue("update/skippedVersion", version);
+            }
+        });
+
+        connect(updateChecker_, &UpdateChecker::upToDate, this,
+                [this](const QString& version, bool wasManual) {
+            if (!wasManual) return;
+            setStatusText(tr("ArenaGUI %1 is up to date.").arg(version));
+            QMessageBox::information(this, tr("No updates"),
+                                     tr("You already have the latest version (%1).").arg(version));
+        });
+
+        connect(updateChecker_, &UpdateChecker::checkFailed, this,
+                [this](const QString& error, bool wasManual) {
+            if (!wasManual) {
+                qInfo() << "Update check failed:" << error;
+                return;
+            }
+            QMessageBox::warning(this, tr("Update check failed"),
+                                 tr("Could not check for updates:\n%1").arg(error));
+        });
+    }
+
+    settings_.setValue("update/lastCheckMs", QDateTime::currentMSecsSinceEpoch());
+    if (manual) setStatusText(tr("Checking for updates…"));
+    updateChecker_->check(manual);
+}
+
+void MainWindow::maybeAutoCheckUpdates() {
+    // Test/automation modes must never touch the network.
+    const QStringList args = QCoreApplication::arguments();
+    const QStringList quietFlags = {QStringLiteral("--selftest"), QStringLiteral("--tourtest"),
+                                    QStringLiteral("--autoplay"), QStringLiteral("--screenshot"),
+                                    QStringLiteral("--updatecheck")};
+    for (const QString& flag : quietFlags) {
+        if (args.contains(flag)) return;
+    }
+    if (!settings_.value("update/autoCheck", true).toBool()) return;
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 last = settings_.value("update/lastCheckMs", 0).toLongLong();
+    if (last > 0 && now >= last && now - last < 24LL * 60 * 60 * 1000) return;
+    checkForUpdates(false);
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {

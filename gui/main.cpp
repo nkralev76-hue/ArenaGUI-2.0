@@ -4,6 +4,7 @@
 #include "engineregistry.h"
 #include "piecepainter.h"
 #include "tournament.h"
+#include "updatechecker.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -24,6 +25,10 @@ static void tourLog(const QString& line) {
     QFile f("tourtest.log");
     if (f.open(QIODevice::Append | QIODevice::Text)) f.write((line + QChar(10)).toUtf8());
 }
+
+#ifndef ARENA_VERSION
+#define ARENA_VERSION "0.0.0"
+#endif
 
 static QMutex g_logMutex;
 static QString g_appLogPath;
@@ -58,7 +63,7 @@ int main(int argc, char** argv) {
     QApplication::setApplicationName("ArenaGUI");
     QApplication::setApplicationDisplayName("ArenaGUI");
     QApplication::setOrganizationName("ArenaGUI");
-    QApplication::setApplicationVersion("2.0.14");
+    QApplication::setApplicationVersion(QStringLiteral(ARENA_VERSION));
     QApplication::setStyle(QStyleFactory::create("Fusion"));
     QApplication::setWindowIcon(arena::pieceIcon(arena::KING, arena::WHITE));
 
@@ -92,6 +97,57 @@ int main(int argc, char** argv) {
 
     arena::zob::init();
     arena::eval::init();
+
+    // Diagnostic mode: verify the version comparison and query GitHub once.
+    // Exit codes: 0 = check completed, 1 = comparison self-check failed,
+    // 2 = network/API failure, 3 = timeout.
+    if (app.arguments().contains("--updatecheck")) {
+        // Optional argument: pretend to be an older version, e.g.
+        // `ArenaGUI.exe --updatecheck 2.0.13` exercises the update-available path.
+        const int checkIndex = app.arguments().indexOf("--updatecheck");
+        if (checkIndex >= 0 && checkIndex + 1 < app.arguments().size()) {
+            const QString simulated = app.arguments().at(checkIndex + 1);
+            if (!simulated.startsWith(QLatin1Char('-'))) {
+                QApplication::setApplicationVersion(simulated);
+                qInfo() << "updatecheck simulated current version" << simulated;
+            }
+        }
+
+        const bool compareOk =
+            arena::UpdateChecker::isNewer("v2.0.15", "2.0.14")
+            && arena::UpdateChecker::isNewer("2.1", "2.0.99")
+            && arena::UpdateChecker::isNewer("v3.0.0", "2.99.99")
+            && !arena::UpdateChecker::isNewer("2.0.14", "2.0.14")
+            && !arena::UpdateChecker::isNewer("v2.0.9", "2.0.10")
+            && !arena::UpdateChecker::isNewer("garbage", "0.0.1");
+        qInfo() << "updatecheck version compare ok=" << compareOk;
+        if (!compareOk) return 1;
+
+        auto* checker = new arena::UpdateChecker(&app);
+        QObject::connect(checker, &arena::UpdateChecker::updateAvailable, &app,
+                         [](const QString& version, const QString& releaseUrl,
+                            const QString& downloadUrl, const QString& notes, bool) {
+                             qInfo() << "updatecheck available" << version << releaseUrl
+                                     << downloadUrl << "notes chars" << notes.size();
+                             QCoreApplication::exit(0);
+                         });
+        QObject::connect(checker, &arena::UpdateChecker::upToDate, &app,
+                         [](const QString& version, bool) {
+                             qInfo() << "updatecheck up-to-date" << version;
+                             QCoreApplication::exit(0);
+                         });
+        QObject::connect(checker, &arena::UpdateChecker::checkFailed, &app,
+                         [](const QString& error, bool) {
+                             qWarning() << "updatecheck failed" << error;
+                             QCoreApplication::exit(2);
+                         });
+        checker->check(true);
+        QTimer::singleShot(20000, &app, []() {
+            qWarning() << "updatecheck timeout";
+            QCoreApplication::exit(3);
+        });
+        return app.exec();
+    }
 
     arena::MainWindow window;
     window.show();

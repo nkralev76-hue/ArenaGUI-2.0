@@ -36,6 +36,7 @@ target_link_libraries(pgncheck PRIVATE arena_core)
 file(GLOB GUI_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gui/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/gui/*.h ${CMAKE_CURRENT_SOURCE_DIR}/gui/dialogs/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/gui/dialogs/*.h)
 add_executable(ArenaGUI WIN32 ${GUI_SOURCES} resources/arena.qrc)
 target_include_directories(ArenaGUI PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gui)
+target_compile_definitions(ArenaGUI PRIVATE ARENA_VERSION="${PROJECT_VERSION}")
 target_link_libraries(ArenaGUI PRIVATE arena_core Qt6::Widgets Qt6::Svg Qt6::Network Qt6::Concurrent Qt6::Multimedia)
 
 # Ship the engine next to the GUI and deploy Qt runtime.
