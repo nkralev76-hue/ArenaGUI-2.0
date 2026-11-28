@@ -34,7 +34,7 @@ EngineProfile* EngineRegistry::find(const QString& id) {
 QString EngineRegistry::add(const EngineProfile& profile) {
     EngineProfile p = profile;
     p.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    if (p.name.isEmpty()) p.name = QFileInfo(p.path).baseName();
+    if (p.name.isEmpty()) p.name = QFileInfo(p.path).completeBaseName();
     engines_.push_back(p);
     save();
     emit changed();
@@ -156,6 +156,17 @@ void EngineRegistry::load() {
                 p.elo = o["elo"].toInt(0);
                 const QJsonObject opts = o["options"].toObject();
                 for (auto it = opts.begin(); it != opts.end(); ++it) p.options.insert(it.key(), it.value().toVariant());
+                // Older builds used QFileInfo::baseName(), which cuts the name at
+                // the first dot: crime-1.6.exe became "crime-1". Restore the full
+                // base name when the stored name is exactly that truncated form,
+                // so two versions of the same engine stay distinguishable.
+                if (!p.path.isEmpty()) {
+                    const QFileInfo fi(p.path);
+                    const QString truncated = fi.baseName();
+                    const QString complete = fi.completeBaseName();
+                    if (!complete.isEmpty() && p.name == truncated && complete != truncated)
+                        p.name = complete;
+                }
                 if (p.id.isEmpty()) p.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
                 engines_.push_back(p);
             }
