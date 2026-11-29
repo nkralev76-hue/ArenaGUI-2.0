@@ -24,6 +24,8 @@
 #include <QTextStream>
 #include <QTimer>
 
+#include <memory>
+
 static void tourLog(const QString& line) {
     QFile f("tourtest.log");
     if (f.open(QIODevice::Append | QIODevice::Text)) f.write((line + QChar(10)).toUtf8());
@@ -190,9 +192,31 @@ int main(int argc, char** argv) {
         cfg.drawMoves = 8;
         cfg.maxMoves = 40;
         cfg.pgnFile = "tourtest.pgn";
+        cfg.livePgn = true;
         tourLog(QString("start total builds "));
 
         auto* runner = new arena::TournamentRunner(cfg, reg, &app);
+        // Follow the broadcast file while the games run: every move must land
+        // there without waiting for the game to finish.
+        const QString livePath = arena::TournamentRunner::livePgnPathFor(cfg.pgnFile);
+        tourLog(QString("LIVE path %1").arg(livePath));
+        auto* liveWatch = new QTimer(&app);
+        auto liveChanges = std::make_shared<int>(0);
+        auto lastLive = std::make_shared<QString>();
+        QObject::connect(liveWatch, &QTimer::timeout, &app, [livePath, liveChanges, lastLive]() {
+            QFile f(livePath);
+            if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+            const QString text = QString::fromUtf8(f.readAll());
+            if (text == *lastLive) return;
+            *lastLive = text;
+            ++*liveChanges;
+            if (*liveChanges <= 4) {
+                const QString lastLine = text.trimmed().section('\n', -1);
+                tourLog(QString("LIVE change %1 bytes=%2 last=%3")
+                            .arg(*liveChanges).arg(text.size()).arg(lastLine.right(60)));
+            }
+        });
+        liveWatch->start(100);
         QObject::connect(runner, &arena::TournamentRunner::gameFinished, &app,
                          [&app, cfg](int n, const QString& pgn, const QString& summary) {
                              tourLog(QString("GAME %1 %2").arg(n).arg(summary));
@@ -210,7 +234,19 @@ int main(int argc, char** argv) {
                                              .arg(root.value("gameIndex").toInt()));
                              });
                          });
-        QObject::connect(runner, &arena::TournamentRunner::finished, &app, [runner, &app]() {
+        QObject::connect(runner, &arena::TournamentRunner::finished, &app,
+                         [runner, &app, liveChanges, livePath]() {
+            tourLog(QString("LIVE total changes %1").arg(*liveChanges));
+            QFile lf(livePath);
+            if (!lf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                tourLog("LIVE final file missing");
+            } else {
+                const QString text = QString::fromUtf8(lf.readAll());
+                const QString result = text.section(QStringLiteral("[Result \""), 1).section('"', 0, 0);
+                tourLog(QString("LIVE final bytes=%1 result=%2 matchesRunner=%3")
+                            .arg(text.size()).arg(result)
+                            .arg(text.trimmed() == runner->livePgnText().trimmed() ? "yes" : "no"));
+            }
             const auto& rows = runner->standings();
             for (int i = 0; i < rows.size(); ++i) {
                 const auto& s = rows[i];

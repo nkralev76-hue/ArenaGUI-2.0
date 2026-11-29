@@ -165,6 +165,7 @@ private:
     QLineEdit* bookFile_;
     QLabel* bookInfo_;
     QLineEdit* pgn_;
+    QCheckBox* livePgn_;
     bool pgnBookCleared_ = false;
 };
 

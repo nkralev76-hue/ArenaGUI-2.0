@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "dialogs/dialogs.h"
 #include "piecepainter.h"
+#include "livepgn.h"
 #include "openings.h"
 #include "theme.h"
 #include "tournamentstats.h"
@@ -882,6 +883,16 @@ void MainWindow::buildDocks() {
     standings_->verticalHeader()->setVisible(false);
     standings_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     standings_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    auto* liveBtn = new QPushButton(tr("Live PGN"), tourWidget);
+    connect(liveBtn, &QPushButton::clicked, this, [this]() {
+        if (!tournament_) {
+            QMessageBox::information(this, tr("Live PGN"),
+                                     tr("No tournament data yet. Start a tournament first."));
+            return;
+        }
+        LivePgnDialog dlg(tournament_, this);
+        dlg.exec();
+    });
     auto* statsBtn = new QPushButton(tr("Statistics…"), tourWidget);
     connect(statsBtn, &QPushButton::clicked, this, [this]() {
         if (!tournament_) {
@@ -916,6 +927,7 @@ void MainWindow::buildDocks() {
         }
     });
     auto* tournamentButtons = new QHBoxLayout();
+    tournamentButtons->addWidget(liveBtn);
     tournamentButtons->addWidget(statsBtn);
     tournamentButtons->addWidget(exportBtn);
     tourLay->addWidget(tournamentProgress_);

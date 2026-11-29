@@ -917,6 +917,11 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
     pgnRow->addWidget(pgn_, 1);
     pgnRow->addWidget(pgnBtn);
 
+    livePgn_ = new QCheckBox(tr("Write live PGN for broadcast"), settings);
+    livePgn_->setChecked(true);
+    livePgn_->setToolTip(tr("Rewrites <name>-live.pgn after every move. Another chess program "
+                            "or a broadcast tool can follow the current game from it."));
+
     form->addRow(tr("Format"), format_);
     form->addRow(tr("Cycles"), cycles_);
     form->addRow(QString(), swap_);
@@ -933,6 +938,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
     form->addRow(tr("PGN opening book"), bookRow);
     form->addRow(QString(), bookInfo_);
     form->addRow(tr("PGN output"), pgnRow);
+    form->addRow(QString(), livePgn_);
 
     auto* summary = new QLabel(settings);
     summary->setWordWrap(true);
@@ -944,13 +950,14 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
         QString fmt = format_->currentIndex()==0 ? tr("Round robin") : tr("Gauntlet");
         QString tc = useClock_->isChecked() ? tr("%1 min + %2 s").arg(minutes_->value()).arg(increment_->value()) : tr("no clock");
         QString book = book_->isChecked() ? tr("book %1 plies").arg(bookPlies_->value()) : tr("no book");
-        summary->setText(tr("Engines: %1 · %2, %3 cycle(s), %4 · %5 · resign %6cp/%7m · draw %8cp/%9m/%10 plies · %11")
+        summary->setText(tr("Engines: %1 · %2, %3 cycle(s), %4 · %5 · resign %6cp/%7m · draw %8cp/%9m/%10 plies · %11 · %12")
             .arg(n).arg(fmt).arg(cycles_->value())
             .arg(swap_->isChecked()?tr("swap colors"):tr("no swap"))
             .arg(tc)
             .arg(resignCp_->value()).arg(resignMoves_->value())
             .arg(drawCp_->value()).arg(drawMoves_->value()).arg(maxMoves_->value())
-            .arg(book));
+            .arg(book)
+            .arg(livePgn_->isChecked() ? tr("live PGN") : tr("no live PGN")));
     };
     connect(format_, qOverload<int>(&QComboBox::currentIndexChanged), this, [updateSummary](int){ updateSummary(); });
     connect(cycles_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
@@ -965,6 +972,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
     connect(maxMoves_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
     connect(book_, &QCheckBox::toggled, this, [updateSummary](bool){ updateSummary(); });
     connect(bookPlies_, qOverload<int>(&QSpinBox::valueChanged), this, [updateSummary](int){ updateSummary(); });
+    connect(livePgn_, &QCheckBox::toggled, this, [updateSummary](bool){ updateSummary(); });
     connect(engines_, &QListWidget::itemChanged, this, [updateSummary](QListWidgetItem*){ updateSummary(); });
 
     // Load last tournament settings
@@ -986,6 +994,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
         bookPlies_->setEnabled(book_->isChecked());
         const QString lastPgnOut = ts.value("tournament/pgnOut").toString();
         if (!lastPgnOut.isEmpty() && pgn_) pgn_->setText(lastPgnOut);
+        livePgn_->setChecked(ts.value("tournament/livePgn", true).toBool());
         const QStringList sel = ts.value("tournament/selectedEngines").toStringList();
         if (!sel.isEmpty()) {
             for (int i = 0; i < engines_->count(); ++i) {
@@ -1021,6 +1030,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
         bookPlies_->setEnabled(book_->isChecked());
         bookFile_->setText(s.config.pgnBookPath);
         pgn_->setText(s.config.pgnFile);
+        livePgn_->setChecked(s.config.livePgn);
         for (int i = 0; i < engines_->count(); ++i) {
             auto* it = engines_->item(i);
             it->setCheckState(s.config.engineIds.contains(it->data(Qt::UserRole).toString())
@@ -1107,6 +1117,7 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
         ts.setValue("tournament/useBook", book_->isChecked());
         ts.setValue("tournament/bookPlies", bookPlies_->value());
         ts.setValue("tournament/pgnOut", pgn_->text());
+        ts.setValue("tournament/livePgn", livePgn_->isChecked());
         QStringList sel;
         for (int i = 0; i < engines_->count(); ++i)
             if (engines_->item(i)->checkState() == Qt::Checked)
@@ -1142,6 +1153,7 @@ TournamentConfig TournamentDialog::config() const {
     c.drawMoves = drawMoves_->value();
     c.maxMoves = maxMoves_->value();
     c.pgnFile = pgn_->text();
+    c.livePgn = livePgn_->isChecked();
     c.useOpeningBook = book_->isChecked();
     c.bookPlies = book_->isChecked() ? bookPlies_->value() : 0;
     return c;

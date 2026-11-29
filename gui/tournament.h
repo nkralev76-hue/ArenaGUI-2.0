@@ -36,6 +36,7 @@ struct TournamentConfig {
     const PolyglotBook* polyglotBook = nullptr; // optional Polyglot .bin book, highest priority
     QString pgnBookPath; // saved repertoire path, used when a tournament is resumed
     QString pgnFile;
+    bool livePgn = true; // rewrite <pgn>-live.pgn after every move for broadcast
     int multiPv = 1;
 };
 
@@ -112,12 +113,17 @@ public:
     static QString tournamentsDir();
     static QString stateFilePath(const QString& name);
     static QString defaultPgnPath(const QString& name);
+    // <pgn base>-live.pgn, next to the tournament PGN. Empty when no PGN is set.
+    static QString livePgnPathFor(const QString& pgnFile);
     static QStringList savedTournamentNames();
     static bool loadSavedTournament(const QString& name, TournamentSave* save, QString* error = nullptr);
     static bool deleteSavedTournament(const QString& name);
 
     const QVector<Standing>& standings() const { return standings_; }
     const QVector<GameRecord>& results() const { return results_; }
+    QString livePgnFile() const { return livePgnPath_; }
+    // PGN of the current (or last) game, exactly as written to the live file.
+    QString livePgnText() const { return livePgnText_; }
     QVector<HeadToHead> headToHead() const;
     QVector<OpeningStat> openingStats() const;
     double losVsLeader(const Standing& s) const;
@@ -141,6 +147,7 @@ signals:
     void gameClocks(qint64 whiteMs, qint64 blackMs);
     void engineSearchStarted(int side, const QString& engineName, const QString& fen);
     void engineThinking(int side, const QString& engineName, const arena::EngineInfo& info);
+    void livePgnChanged(const QString& pgn);
     void finished();
 
 private:
@@ -158,6 +165,7 @@ private:
     bool saveState() const;
     void removeStateFile() const;
     void writePgn(const QString& pgn);
+    void writeLivePgn();
     void cleanupGame();
     void captureOpening();
     void rebuildResultsFromPgn();
@@ -178,6 +186,8 @@ private:
     QString currentWhiteName_, currentBlackName_;
     QString currentOpening_;
     QString lastSummary_;
+    QString livePgnPath_;
+    QString livePgnText_;
     QTimer restartTimer_;
     QTimer stallTimer_;
     QTimer stallGraceTimer_;

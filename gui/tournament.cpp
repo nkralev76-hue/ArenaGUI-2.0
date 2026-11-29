@@ -71,6 +71,7 @@ QJsonObject configToJson(const TournamentConfig& c) {
     o["bookPlies"] = c.bookPlies;
     o["pgnBookPath"] = c.pgnBookPath;
     o["pgnFile"] = c.pgnFile;
+    o["livePgn"] = c.livePgn;
     o["multiPv"] = c.multiPv;
     return o;
 }
@@ -97,6 +98,7 @@ TournamentConfig configFromJson(const QJsonObject& o) {
     c.bookPlies = o.value("bookPlies").toInt(8);
     c.pgnBookPath = o.value("pgnBookPath").toString();
     c.pgnFile = o.value("pgnFile").toString();
+    c.livePgn = o.value("livePgn").toBool(true);
     c.multiPv = std::max(1, o.value("multiPv").toInt(1));
     return c;
 }
@@ -135,6 +137,7 @@ double losBetween(const Standing& a, const Standing& b) {
 
 TournamentRunner::TournamentRunner(const TournamentConfig& config, EngineRegistry* registry, QObject* parent)
     : QObject(parent), config_(config), registry_(registry) {
+    livePgnPath_ = config_.livePgn ? livePgnPathFor(config_.pgnFile) : QString();
     stallTimer_.setSingleShot(true);
     stallTimer_.setTimerType(Qt::PreciseTimer);
     stallTimer_.setInterval(60000);
@@ -331,6 +334,7 @@ void TournamentRunner::start() {
 
 void TournamentRunner::resumeFromSave(const TournamentSave& save) {
     config_ = save.config;
+    livePgnPath_ = config_.livePgn ? livePgnPathFor(config_.pgnFile) : QString();
     pairings_ = save.pairings;
     standings_ = save.standings;
     results_ = save.results;
@@ -449,6 +453,7 @@ bool TournamentRunner::startNextGame() {
         }
     }
     captureOpening();
+    writeLivePgn();
 
     connect(game_, &Game::moved, this, [this](int, Move lastMove, const QString&) {
         if (!running_ || !game_) return;
@@ -492,6 +497,7 @@ bool TournamentRunner::startNextGame() {
             return;
         }
         if (game_->finished()) return;
+        writeLivePgn();
         scheduleMove(game_->position().stm);
     });
     connect(game_, &Game::flagFell, this, [this](int color) {
@@ -659,6 +665,7 @@ void TournamentRunner::finishCurrentGame(GameResult result, const QString& reaso
     game_->stopClock();
 
     const QString pgn = game_->pgn();
+    writeLivePgn(); // final move, result and termination in the broadcast file
     writePgn(pgn);
 
     GameRecord record;
@@ -716,6 +723,13 @@ QString TournamentRunner::stateFilePath(const QString& name) {
 
 QString TournamentRunner::defaultPgnPath(const QString& name) {
     return QDir(tournamentsDir()).filePath(fileBaseForName(name) + ".pgn");
+}
+
+QString TournamentRunner::livePgnPathFor(const QString& pgnFile) {
+    const QString path = pgnFile.trimmed();
+    if (path.isEmpty()) return QString();
+    const QFileInfo info(path);
+    return QDir(info.absolutePath()).filePath(info.completeBaseName() + QStringLiteral("-live.pgn"));
 }
 
 QStringList TournamentRunner::savedTournamentNames() {
@@ -876,6 +890,27 @@ void TournamentRunner::writePgn(const QString& pgn) {
         f.write(pgn.toUtf8());
         f.write("\n\n");
     }
+}
+
+void TournamentRunner::writeLivePgn() {
+    if (livePgnPath_.isEmpty() || !game_) return;
+    const QString pgn = game_->pgn();
+    if (pgn == livePgnText_) return;
+    // QSaveFile replaces the file atomically, so a broadcast tool watching it
+    // never sees a half-written game.
+    QSaveFile f(livePgnPath_);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        qWarning().noquote() << "[tour] cannot write live PGN:" << f.errorString();
+        return;
+    }
+    f.write(pgn.toUtf8());
+    f.write("\n");
+    if (!f.commit()) {
+        qWarning().noquote() << "[tour] cannot save live PGN:" << f.errorString();
+        return;
+    }
+    livePgnText_ = pgn;
+    emit livePgnChanged(livePgnText_);
 }
 
 } // namespace arena
