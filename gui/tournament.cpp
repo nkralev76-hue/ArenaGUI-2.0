@@ -1,4 +1,5 @@
 #include "tournament.h"
+#include "openings.h"
 #include "../engine/book.h"
 
 #include <QDateTime>
@@ -6,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -30,6 +32,22 @@ QString fileBaseForName(const QString& name) {
     while (base.endsWith(' ') || base.endsWith('.')) base.chop(1);
     if (base.isEmpty()) base = QStringLiteral("tournament");
     return base;
+}
+
+// Per-game variance of the score, taking wins/draws/losses into account. Using
+// the actual draw rate makes the confidence intervals tighter (and more honest)
+// than the binomial p(1-p) estimate.
+double scoreVariancePerGame(const Standing& s) {
+    if (s.games <= 0) return 0.0;
+    const double p = s.score() / s.games;
+    const double sum = s.wins * (1.0 - p) * (1.0 - p)
+                     + s.draws * (0.5 - p) * (0.5 - p)
+                     + s.losses * p * p;
+    return sum / s.games;
+}
+
+double normalCdf(double z) {
+    return 0.5 * (1.0 + std::erf(z / std::sqrt(2.0)));
 }
 
 QJsonObject configToJson(const TournamentConfig& c) {
@@ -85,6 +103,36 @@ TournamentConfig configFromJson(const QJsonObject& o) {
 
 } // namespace
 
+double HeadToHead::los() const {
+    if (games <= 0) return 0.5;
+    const double p = aScore();
+    const double var = (aWins * (1.0 - p) * (1.0 - p)
+                        + draws * (0.5 - p) * (0.5 - p)
+                        + bWins * p * p) / games;
+    const double se = std::sqrt(var / games);
+    if (se <= 1e-12) return p > 0.5 ? 1.0 : (p < 0.5 ? 0.0 : 0.5);
+    return normalCdf((p - 0.5) / se);
+}
+
+double performanceMargin95(const Standing& s) {
+    if (s.games < 2) return -1.0;
+    const double p = s.score() / s.games;
+    if (p <= 0.0 || p >= 1.0) return -1.0;
+    const double seP = std::sqrt(scoreVariancePerGame(s) / s.games);
+    const double margin = 1.96 * (400.0 / std::log(10.0)) * seP / (p * (1.0 - p));
+    return margin;
+}
+
+double losBetween(const Standing& a, const Standing& b) {
+    if (a.games <= 0 || b.games <= 0) return 0.5;
+    const double pa = a.score() / a.games;
+    const double pb = b.score() / b.games;
+    const double se = std::sqrt(scoreVariancePerGame(a) / a.games
+                                + scoreVariancePerGame(b) / b.games);
+    if (se <= 1e-12) return pa > pb ? 1.0 : (pa < pb ? 0.0 : 0.5);
+    return normalCdf((pa - pb) / se);
+}
+
 TournamentRunner::TournamentRunner(const TournamentConfig& config, EngineRegistry* registry, QObject* parent)
     : QObject(parent), config_(config), registry_(registry) {
     stallTimer_.setSingleShot(true);
@@ -133,6 +181,99 @@ void TournamentRunner::sortStandings() {
         if (ap != bp) return ap > bp;
         return a.name.localeAwareCompare(b.name) < 0;
     });
+}
+
+QVector<HeadToHead> TournamentRunner::headToHead() const {
+    QVector<HeadToHead> rows;
+    for (int i = 0; i < standings_.size(); ++i) {
+        for (int j = i + 1; j < standings_.size(); ++j) {
+            HeadToHead row;
+            row.aId = standings_[i].engineId;
+            row.bId = standings_[j].engineId;
+            for (const GameRecord& r : results_) {
+                if (r.whiteId == row.aId && r.blackId == row.bId) {
+                    ++row.games;
+                    if (r.result > 0) ++row.aWins;
+                    else if (r.result < 0) ++row.bWins;
+                    else ++row.draws;
+                } else if (r.whiteId == row.bId && r.blackId == row.aId) {
+                    ++row.games;
+                    if (r.result < 0) ++row.aWins;
+                    else if (r.result > 0) ++row.bWins;
+                    else ++row.draws;
+                }
+            }
+            rows.push_back(row);
+        }
+    }
+    return rows;
+}
+
+QVector<OpeningStat> TournamentRunner::openingStats() const {
+    QMap<QString, OpeningStat> grouped;
+    for (const GameRecord& r : results_) {
+        const QString name = r.opening.trimmed().isEmpty() ? tr("Unknown opening") : r.opening;
+        OpeningStat& s = grouped[name];
+        s.name = name;
+        ++s.games;
+        if (r.result > 0) ++s.whiteWins;
+        else if (r.result < 0) ++s.blackWins;
+        else ++s.draws;
+    }
+    QVector<OpeningStat> rows;
+    rows.reserve(grouped.size());
+    for (auto it = grouped.cbegin(); it != grouped.cend(); ++it) rows.push_back(it.value());
+    std::sort(rows.begin(), rows.end(), [](const OpeningStat& a, const OpeningStat& b) {
+        if (a.games != b.games) return a.games > b.games;
+        return a.name.localeAwareCompare(b.name) < 0;
+    });
+    return rows;
+}
+
+double TournamentRunner::losVsLeader(const Standing& s) const {
+    if (standings_.isEmpty()) return 0.5;
+    const Standing& leader = standings_.front();
+    if (leader.engineId == s.engineId) return 0.5;
+    return losBetween(s, leader);
+}
+
+void TournamentRunner::captureOpening() {
+    if (!game_) return;
+    const QString name = openings::nameFor(game_->position());
+    if (!name.isEmpty()) currentOpening_ = name;
+}
+
+void TournamentRunner::rebuildResultsFromPgn() {
+    if (config_.pgnFile.trimmed().isEmpty() || !QFile::exists(config_.pgnFile)) return;
+    std::vector<PgnGameInfo> games;
+    if (!PgnBook::listGames(config_.pgnFile, games)) return;
+
+    QHash<QString, QString> idByName;
+    for (const Standing& s : standings_) idByName.insert(s.name, s.engineId);
+
+    const int limit = std::min<int>(gameIndex_, int(games.size()));
+    for (int i = 0; i < limit; ++i) {
+        const PgnGameInfo& info = games[size_t(i)];
+        GameRecord record;
+        record.whiteId = idByName.value(info.white);
+        record.blackId = idByName.value(info.black);
+        if (record.whiteId.isEmpty() || record.blackId.isEmpty()) continue;
+        if (info.result == "1-0") record.result = 1;
+        else if (info.result == "0-1") record.result = -1;
+        else record.result = 0;
+
+        Game game;
+        QString error;
+        if (game.loadPgn(info.fullText, &error)) {
+            const int maxPly = std::min(24, game.ply());
+            for (int ply = 1; ply <= maxPly; ++ply) {
+                game.goToPly(ply);
+                const QString name = openings::nameFor(game.position());
+                if (!name.isEmpty()) record.opening = name;
+            }
+        }
+        results_.push_back(record);
+    }
 }
 
 void TournamentRunner::buildPairings() {
@@ -192,6 +333,7 @@ void TournamentRunner::resumeFromSave(const TournamentSave& save) {
     config_ = save.config;
     pairings_ = save.pairings;
     standings_ = save.standings;
+    results_ = save.results;
     gameIndex_ = std::clamp(save.gameIndex, 0, int(pairings_.size()));
     resumed_ = !pairings_.isEmpty();
 
@@ -214,6 +356,10 @@ void TournamentRunner::resumeFromSave(const TournamentSave& save) {
         standings_.push_back(s);
     }
     sortStandings();
+    // Saves written before the statistics feature have no per-game records.
+    // Recover them from the tournament PGN so head-to-head/opening tables are
+    // complete instead of starting from the resume point.
+    if (results_.isEmpty() && gameIndex_ > 0) rebuildResultsFromPgn();
 }
 
 void TournamentRunner::stop() {
@@ -302,12 +448,15 @@ bool TournamentRunner::startNextGame() {
             if (!game_->play(bm)) break;
         }
     }
+    captureOpening();
 
     connect(game_, &Game::moved, this, [this](int, Move lastMove, const QString&) {
         if (!running_ || !game_) return;
         emit gamePositionChanged(game_->fen(), lastMove);
         emit gameClocks(game_->remainingMs(WHITE), game_->remainingMs(BLACK));
         ++lastMoveCount_;
+        // Keep the most specific opening name seen during the first moves.
+        if (game_->ply() <= 24) captureOpening();
 
         if (haveMoveEval_ && !game_->finished()) {
             haveMoveEval_ = false;
@@ -512,6 +661,14 @@ void TournamentRunner::finishCurrentGame(GameResult result, const QString& reaso
     const QString pgn = game_->pgn();
     writePgn(pgn);
 
+    GameRecord record;
+    record.whiteId = whiteProfile_.id;
+    record.blackId = blackProfile_.id;
+    record.result = finalResult == GameResult::WhiteWin ? 1
+                  : finalResult == GameResult::BlackWin ? -1 : 0;
+    record.opening = currentOpening_;
+    results_.push_back(record);
+
     Standing& w = standingFor(whiteProfile_.id);
     Standing& b = standingFor(blackProfile_.id);
     w.games++;
@@ -628,6 +785,17 @@ bool TournamentRunner::loadSavedTournament(const QString& name, TournamentSave* 
         if (!s.engineId.isEmpty()) save->standings.push_back(s);
     }
 
+    save->results.clear();
+    for (const QJsonValue& v : root.value("results").toArray()) {
+        const QJsonObject o = v.toObject();
+        GameRecord r;
+        r.whiteId = o.value("white").toString();
+        r.blackId = o.value("black").toString();
+        r.result = std::clamp(o.value("result").toInt(), -1, 1);
+        r.opening = o.value("opening").toString();
+        if (!r.whiteId.isEmpty() && !r.blackId.isEmpty()) save->results.push_back(r);
+    }
+
     save->gameIndex = std::clamp(root.value("gameIndex").toInt(), 0, int(save->pairings.size()));
     return true;
 }
@@ -667,6 +835,17 @@ bool TournamentRunner::saveState() const {
         standings.append(o);
     }
     root["standings"] = standings;
+
+    QJsonArray results;
+    for (const GameRecord& r : results_) {
+        QJsonObject o;
+        o["white"] = r.whiteId;
+        o["black"] = r.blackId;
+        o["result"] = r.result;
+        o["opening"] = r.opening;
+        results.append(o);
+    }
+    root["results"] = results;
     root["gameIndex"] = gameIndex_;
 
     // QSaveFile writes to a temporary file and renames atomically, so a crash

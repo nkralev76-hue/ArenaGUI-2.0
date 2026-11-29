@@ -58,11 +58,41 @@ struct Pairing {
     QString whiteId, blackId;
 };
 
+// One finished game, kept for head-to-head and opening statistics.
+struct GameRecord {
+    QString whiteId, blackId;
+    int result = 0; // 1 = White win, 0 = draw, -1 = Black win
+    QString opening; // recognised ECO name, e.g. "C50 Italian Game"
+};
+
+struct OpeningStat {
+    QString name;
+    int games = 0;
+    int whiteWins = 0, draws = 0, blackWins = 0;
+    double whiteScore() const { return games ? (whiteWins + draws * 0.5) / games : 0.0; }
+};
+
+struct HeadToHead {
+    QString aId, bId;
+    int games = 0, aWins = 0, draws = 0, bWins = 0;
+    double aScore() const { return games ? (aWins + draws * 0.5) / games : 0.0; }
+    // Probability that A is stronger than B (normal approximation from W/D/L).
+    double los() const;
+};
+
+// 95% confidence half-width of Standing::performance(), in Elo. Negative when
+// there is not enough data (fewer than two games, or a 0%/100% score).
+double performanceMargin95(const Standing& s);
+
+// Probability that A is stronger than B from their overall tournament scores.
+double losBetween(const Standing& a, const Standing& b);
+
 // Everything needed to continue a tournament on another day.
 struct TournamentSave {
     TournamentConfig config;
     QVector<Pairing> pairings;
     QVector<Standing> standings;
+    QVector<GameRecord> results;
     int gameIndex = 0;
 };
 
@@ -87,6 +117,10 @@ public:
     static bool deleteSavedTournament(const QString& name);
 
     const QVector<Standing>& standings() const { return standings_; }
+    const QVector<GameRecord>& results() const { return results_; }
+    QVector<HeadToHead> headToHead() const;
+    QVector<OpeningStat> openingStats() const;
+    double losVsLeader(const Standing& s) const;
     int gameNumber() const { return gameIndex_; }
     int totalGames() const { return pairings_.size(); }
     QString currentWhite() const { return currentWhiteName_; }
@@ -125,11 +159,14 @@ private:
     void removeStateFile() const;
     void writePgn(const QString& pgn);
     void cleanupGame();
+    void captureOpening();
+    void rebuildResultsFromPgn();
 
     TournamentConfig config_;
     EngineRegistry* registry_;
     QVector<Pairing> pairings_;
     QVector<Standing> standings_;
+    QVector<GameRecord> results_;
     int gameIndex_ = 0;
     bool running_ = false;
     bool finishing_ = false;
@@ -139,6 +176,7 @@ private:
     EngineWorker* black_ = nullptr;
     EngineProfile whiteProfile_, blackProfile_;
     QString currentWhiteName_, currentBlackName_;
+    QString currentOpening_;
     QString lastSummary_;
     QTimer restartTimer_;
     QTimer stallTimer_;

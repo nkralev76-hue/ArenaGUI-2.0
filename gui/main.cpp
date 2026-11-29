@@ -12,6 +12,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPixmap>
@@ -173,6 +176,7 @@ int main(int argc, char** argv) {
         const QString second = reg->add(copy);
 
         arena::TournamentConfig cfg;
+        cfg.name = "ArenaGUI tourtest";
         cfg.engineIds << first << second;
         cfg.format = arena::TournamentFormat::Gauntlet;
         cfg.cycles = 1;
@@ -190,15 +194,44 @@ int main(int argc, char** argv) {
 
         auto* runner = new arena::TournamentRunner(cfg, reg, &app);
         QObject::connect(runner, &arena::TournamentRunner::gameFinished, &app,
-                         [](int n, const QString& pgn, const QString& summary) {
+                         [&app, cfg](int n, const QString& pgn, const QString& summary) {
                              tourLog(QString("GAME %1 %2").arg(n).arg(summary));
                              tourLog(pgn.section('\n', 0, 6));
+                             QTimer::singleShot(150, &app, [cfg, n]() {
+                                 QFile f(arena::TournamentRunner::stateFilePath(cfg.name));
+                                 if (!f.open(QIODevice::ReadOnly)) {
+                                     tourLog(QString("SAVE after game %1: missing").arg(n));
+                                     return;
+                                 }
+                                 const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+                                 tourLog(QString("SAVE after game %1: results=%2 gameIndex=%3")
+                                             .arg(n)
+                                             .arg(root.value("results").toArray().size())
+                                             .arg(root.value("gameIndex").toInt()));
+                             });
                          });
         QObject::connect(runner, &arena::TournamentRunner::finished, &app, [runner, &app]() {
-            for (const auto& s : runner->standings())
-                tourLog(QString("STANDING %1 games=%2 w=%3 d=%4 l=%5 pct=%6")
+            const auto& rows = runner->standings();
+            for (int i = 0; i < rows.size(); ++i) {
+                const auto& s = rows[i];
+                tourLog(QString("STANDING %1 games=%2 w=%3 d=%4 l=%5 pct=%6 perf=%7 margin=%8 los=%9")
                             .arg(s.name).arg(s.games).arg(s.wins).arg(s.draws).arg(s.losses)
-                            .arg(s.percent(), 0, 'f', 1));
+                            .arg(s.percent(), 0, 'f', 1)
+                            .arg(s.performance(), 0, 'f', 1)
+                            .arg(arena::performanceMargin95(s), 0, 'f', 1)
+                            .arg(i == 0 ? 50.0 : runner->losVsLeader(s) * 100.0, 0, 'f', 1));
+            }
+            for (const auto& h : runner->headToHead()) {
+                tourLog(QString("H2H %1 vs %2 games=%3 w=%4 d=%5 l=%6 los=%7")
+                            .arg(h.aId, h.bId).arg(h.games).arg(h.aWins).arg(h.draws).arg(h.bWins)
+                            .arg(h.los() * 100.0, 0, 'f', 1));
+            }
+            for (const auto& o : runner->openingStats()) {
+                tourLog(QString("OPENING %1 games=%2 w=%3 d=%4 l=%5 whiteScore=%6")
+                            .arg(o.name).arg(o.games).arg(o.whiteWins).arg(o.draws).arg(o.blackWins)
+                            .arg(o.whiteScore() * 100.0, 0, 'f', 1));
+            }
+            tourLog(QString("RESULTS %1").arg(runner->results().size()));
             tourLog("FINISHED");
             QTimer::singleShot(200, &app, []() { QApplication::quit(); });
         });

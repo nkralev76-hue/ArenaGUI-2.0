@@ -3,6 +3,7 @@
 #include "piecepainter.h"
 #include "openings.h"
 #include "theme.h"
+#include "tournamentstats.h"
 #include "updatechecker.h"
 #include "../engine/eval.h"
 
@@ -881,6 +882,16 @@ void MainWindow::buildDocks() {
     standings_->verticalHeader()->setVisible(false);
     standings_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     standings_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    auto* statsBtn = new QPushButton(tr("Statistics…"), tourWidget);
+    connect(statsBtn, &QPushButton::clicked, this, [this]() {
+        if (!tournament_) {
+            QMessageBox::information(this, tr("Tournament statistics"),
+                                     tr("No tournament data yet. Start a tournament first."));
+            return;
+        }
+        TournamentStatsDialog dlg(tournament_, this);
+        dlg.exec();
+    });
     auto* exportBtn = new QPushButton(tr("Export standings"), tourWidget);
     connect(exportBtn, &QPushButton::clicked, this, [this]() {
         const QString f = QFileDialog::getSaveFileName(this, tr("Export standings"), {}, tr("Text (*.txt);;CSV (*.csv)"));
@@ -888,16 +899,28 @@ void MainWindow::buildDocks() {
         QFile file(f);
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return;
         QTextStream out(&file);
-        out << "Engine\tGames\tWins\tDraws\tLosses\tScore\tPerf\n";
+        out << "Rank\tEngine\tGames\tWins\tDraws\tLosses\tScore\tPercent\tPerf\tError95\tLOS\n";
         if (tournament_) {
-            for (const auto& s : tournament_->standings())
-                out << s.name << '\t' << s.games << '\t' << s.wins << '\t' << s.draws << '\t' << s.losses
-                    << '\t' << QString::number(s.score(), 'f', 1) << '\t' << QString::number(s.performance(), 'f', 1) << '\n';
+            const auto& rows = tournament_->standings();
+            for (int i = 0; i < rows.size(); ++i) {
+                const Standing& s = rows[i];
+                const double margin = performanceMargin95(s);
+                out << (i + 1) << '\t' << s.name << '\t' << s.games << '\t' << s.wins << '\t' << s.draws
+                    << '\t' << s.losses << '\t' << QString::number(s.score(), 'f', 1)
+                    << '\t' << QString::number(s.percent(), 'f', 1)
+                    << '\t' << QString::number(s.performance(), 'f', 1)
+                    << '\t' << (margin < 0.0 ? QString() : QString::number(margin, 'f', 1))
+                    << '\t' << (i == 0 ? QString() : QString::number(tournament_->losVsLeader(s) * 100.0, 'f', 1))
+                    << '\n';
+            }
         }
     });
+    auto* tournamentButtons = new QHBoxLayout();
+    tournamentButtons->addWidget(statsBtn);
+    tournamentButtons->addWidget(exportBtn);
     tourLay->addWidget(tournamentProgress_);
     tourLay->addWidget(standings_, 1);
-    tourLay->addWidget(exportBtn);
+    tourLay->addLayout(tournamentButtons);
     tabDock->setWidget(tourWidget);
     addDockWidget(Qt::RightDockWidgetArea, tabDock);
 
@@ -2314,7 +2337,7 @@ void MainWindow::stopEngineMatch() {
 }
 
 void MainWindow::stopAll() {
-    if (tournament_) tournament_->stop();
+    if (tournament_ && tournament_->running()) tournament_->stop();
     abortHint();
     abortMover();
     // Any book move queued for the previous game must never reach the new one.
@@ -2574,14 +2597,14 @@ void MainWindow::startTournament() {
 void MainWindow::stopTournament() {
     if (tournament_ && tournament_->running()) {
         tournament_->stop();
-        tournament_ = nullptr;
+        // Keep the runner so the statistics dialog still works after stopping;
+        // it is replaced when a new tournament starts.
         moveList_->setGame(game_);
         moveList_->refresh();
         setStatusText(tr("Tournament stopped."));
         return;
     }
     if (tournament_) {
-        tournament_ = nullptr;
         moveList_->setGame(game_);
         moveList_->refresh();
     }
