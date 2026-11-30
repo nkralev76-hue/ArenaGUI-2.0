@@ -2493,7 +2493,10 @@ void MainWindow::startTournament() {
         if (t.contains("<--")) analysis_->appendRaw(t);
     });
     connect(tournament_, &TournamentRunner::gameStarted, this, [this](int n, const QString& w, const QString& b) {
-        setStatusText(tr("Game %1/%2: %3 vs %4").arg(n).arg(tournament_->totalGames()).arg(w, b));
+        const int parallel = tournament_ ? tournament_->activeGameCount() : 1;
+        const QString extra = parallel > 1 ? tr(" · %1 in parallel").arg(parallel) : QString();
+        setStatusText(tr("Game %1/%2: %3 vs %4%5")
+                          .arg(n).arg(tournament_->totalGames()).arg(w, b).arg(extra));
         whiteClock_->setPlayerName(w);
         blackClock_->setPlayerName(b);
         evalBar_->setEval(0, false, 0);
@@ -2569,7 +2572,13 @@ void MainWindow::startTournament() {
     });
     connect(tournament_, &TournamentRunner::gameFinished, this, [this](int, const QString&, const QString& resultText) {
         if (!resultText.isEmpty()) setStatusText(resultText);
-        moveList_->setGame(game_);
+        // Other parallel games may still be running; the featured one will
+        // announce itself through gameStarted. Only leave the tournament view
+        // when the whole tournament has stopped.
+        if (!tournament_ || !tournament_->running()) {
+            moveList_->setGame(game_);
+            moveList_->refresh();
+        }
         analysis_->endSession();
     });
     connect(tournament_, &TournamentRunner::gameClocks, this, [this](qint64 w, qint64 b) {
@@ -2580,7 +2589,10 @@ void MainWindow::startTournament() {
     });
     connect(tournament_, &TournamentRunner::finished, this, [this]() {
         setStatusText(tr("Tournament finished."));
-        tournamentProgress_->setValue(tournamentProgress_->maximum());
+        // A stopped tournament also emits finished: keep the real progress
+        // instead of pretending every game was played.
+        tournamentProgress_->setValue(tournament_ ? tournament_->gameNumber()
+                                                  : tournamentProgress_->maximum());
         moveList_->setGame(game_);
         moveList_->refresh();
     });

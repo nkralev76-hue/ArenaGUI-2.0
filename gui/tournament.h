@@ -37,6 +37,7 @@ struct TournamentConfig {
     QString pgnBookPath; // saved repertoire path, used when a tournament is resumed
     QString pgnFile;
     bool livePgn = true; // rewrite <pgn>-live.pgn after every move for broadcast
+    int parallelGames = 1; // tournament games played at the same time
     int multiPv = 1;
 };
 
@@ -64,6 +65,7 @@ struct GameRecord {
     QString whiteId, blackId;
     int result = 0; // 1 = White win, 0 = draw, -1 = Black win
     QString opening; // recognised ECO name, e.g. "C50 Italian Game"
+    int pairingIndex = -1; // which pairing produced this game (-1 in old saves)
 };
 
 struct OpeningStat {
@@ -97,6 +99,8 @@ struct TournamentSave {
     int gameIndex = 0;
 };
 
+class TournamentGame;
+
 class TournamentRunner : public QObject {
     Q_OBJECT
 public:
@@ -127,15 +131,13 @@ public:
     QVector<HeadToHead> headToHead() const;
     QVector<OpeningStat> openingStats() const;
     double losVsLeader(const Standing& s) const;
-    int gameNumber() const { return gameIndex_; }
+    int gameNumber() const { return completedCount_; }
     int totalGames() const { return pairings_.size(); }
     QString currentWhite() const { return currentWhiteName_; }
     QString currentBlack() const { return currentBlackName_; }
     QString lastGameSummary() const { return lastSummary_; }
-    QString currentWhiteProfileId() const;
-    Game* currentGame() const { return game_; }
-
-    void startAnalysisGame(const QString& fen); // unused hook
+    Game* currentGame() const;
+    int activeGameCount() const { return active_.size(); }
 
 signals:
     void logMessage(const QString& text);
@@ -153,21 +155,19 @@ signals:
 private:
     void buildPairings();
     void sortStandings();
-    bool startNextGame();
-    void finishCurrentGame(GameResult result, const QString& reason);
-    void onBestMove(int side, const QString& move, const QString& ponder);
-    void onEngineDied(int side, const QString& reason);
-    void onStallTimeout();
-    void onStallGraceTimeout();
-    void scheduleMove(int side);
-    void handleBookOpening(Game& game);
+    void launchGames();
+    void onGameFinished(TournamentGame* game, GameResult result, const QString& reason,
+                        const QString& pgn, const QString& opening);
+    void onGameFailed(TournamentGame* game, const QString& reason);
+    void setFeatured(TournamentGame* game);
+    void dropGame(TournamentGame* game);
+    int nextUncompletedPairing() const;
+    void maybeFinish();
     Standing& standingFor(const QString& id);
     bool saveState() const;
     void removeStateFile() const;
     void writePgn(const QString& pgn);
-    void writeLivePgn();
-    void cleanupGame();
-    void captureOpening();
+    void writeLivePgnText(const QString& pgn);
     void rebuildResultsFromPgn();
 
     TournamentConfig config_;
@@ -175,31 +175,18 @@ private:
     QVector<Pairing> pairings_;
     QVector<Standing> standings_;
     QVector<GameRecord> results_;
-    int gameIndex_ = 0;
+    QVector<bool> completed_; // one flag per pairing
+    int completedCount_ = 0;
     bool running_ = false;
-    bool finishing_ = false;
     bool resumed_ = false; // pairings and standings come from a saved tournament
-    Game* game_ = nullptr;
-    EngineWorker* white_ = nullptr;
-    EngineWorker* black_ = nullptr;
-    EngineProfile whiteProfile_, blackProfile_;
+    QVector<TournamentGame*> active_;
+    TournamentGame* featured_ = nullptr;
     QString currentWhiteName_, currentBlackName_;
-    QString currentOpening_;
     QString lastSummary_;
     QString livePgnPath_;
     QString livePgnText_;
-    QTimer restartTimer_;
-    QTimer stallTimer_;
-    QTimer stallGraceTimer_;
-    bool stallGrace_ = false;
     std::mt19937 rng_{std::random_device{}()};
     Book book_;
-    int resignStreak_ = 0, drawStreak_ = 0;
-    int resignSide_ = -1;
-    int lastSignedCp_ = 0;
-    bool haveMoveEval_ = false;
-    int lastMoveCount_ = 0;
-    int pendingSide_ = -1;
 };
 
 } // namespace arena

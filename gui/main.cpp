@@ -177,11 +177,17 @@ int main(int argc, char** argv) {
         copy.name = "ArenaEngine B";
         const QString second = reg->add(copy);
 
+        auto argValue = [&app](const QString& name, int fallback) {
+            const int i = app.arguments().indexOf(name);
+            if (i >= 0 && i + 1 < app.arguments().size()) return app.arguments()[i + 1].toInt();
+            return fallback;
+        };
+
         arena::TournamentConfig cfg;
         cfg.name = "ArenaGUI tourtest";
         cfg.engineIds << first << second;
         cfg.format = arena::TournamentFormat::Gauntlet;
-        cfg.cycles = 1;
+        cfg.cycles = std::max(1, argValue("--cycles", 1));
         cfg.swapColors = true;
         cfg.tc.enabled = true;
         cfg.tc.baseMs = 8000;
@@ -193,9 +199,33 @@ int main(int argc, char** argv) {
         cfg.maxMoves = 40;
         cfg.pgnFile = "tourtest.pgn";
         cfg.livePgn = true;
-        tourLog(QString("start total builds "));
+        cfg.parallelGames = std::clamp(argValue("--parallel", 1), 1, 32);
+
+        arena::TournamentSave saved;
+        const bool haveSaved = app.arguments().contains("--resume") &&
+                               arena::TournamentRunner::loadSavedTournament(cfg.name, &saved);
+        if (haveSaved) {
+            // The temporary opponent gets a new id on every run; remap the
+            // saved tournament so it still refers to the engine in this process.
+            QString oldSecond;
+            for (const QString& id : saved.config.engineIds)
+                if (id != first) oldSecond = id;
+            auto remap = [&oldSecond, &second](QString& id) {
+                if (!oldSecond.isEmpty() && id == oldSecond) id = second;
+            };
+            for (QString& id : saved.config.engineIds) remap(id);
+            for (arena::Pairing& p : saved.pairings) { remap(p.whiteId); remap(p.blackId); }
+            for (arena::Standing& s : saved.standings) remap(s.engineId);
+            for (arena::GameRecord& r : saved.results) { remap(r.whiteId); remap(r.blackId); }
+            cfg = saved.config;
+            tourLog(QString("resuming saved tournament: %1/%2 games, parallel=%3")
+                        .arg(saved.gameIndex).arg(saved.pairings.size()).arg(cfg.parallelGames));
+        }
+        tourLog(QString("start total builds parallel=%1 cycles=%2 resume=%3")
+                    .arg(cfg.parallelGames).arg(cfg.cycles).arg(haveSaved ? "yes" : "no"));
 
         auto* runner = new arena::TournamentRunner(cfg, reg, &app);
+        if (haveSaved) runner->resumeFromSave(saved);
         // Follow the broadcast file while the games run: every move must land
         // there without waiting for the game to finish.
         const QString livePath = arena::TournamentRunner::livePgnPathFor(cfg.pgnFile);
@@ -228,9 +258,13 @@ int main(int argc, char** argv) {
                                      return;
                                  }
                                  const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
-                                 tourLog(QString("SAVE after game %1: results=%2 gameIndex=%3")
+                                 QStringList indices;
+                                 for (const QJsonValue& v : root.value("results").toArray())
+                                     indices << QString::number(v.toObject().value("index").toInt());
+                                 tourLog(QString("SAVE after game %1: results=%2 indices=[%3] gameIndex=%4")
                                              .arg(n)
                                              .arg(root.value("results").toArray().size())
+                                             .arg(indices.join(','))
                                              .arg(root.value("gameIndex").toInt()));
                              });
                          });
@@ -272,6 +306,16 @@ int main(int argc, char** argv) {
             QTimer::singleShot(200, &app, []() { QApplication::quit(); });
         });
         QTimer::singleShot(240000, &app, []() { tourLog("TIMEOUT"); QApplication::quit(); });
+        const int stopAfter = argValue("--stopafter", 0);
+        if (stopAfter > 0) {
+            QTimer::singleShot(stopAfter, &app, [runner, &app, stopAfter]() {
+                tourLog(QString("STOPPING after %1 ms").arg(stopAfter));
+                runner->stop();
+                tourLog(QString("STOPPED results=%1 gameNumber=%2")
+                            .arg(runner->results().size()).arg(runner->gameNumber()));
+                QTimer::singleShot(300, &app, []() { QApplication::quit(); });
+            });
+        }
         QTimer::singleShot(50, runner, [runner]() { runner->start(); });
         return app.exec();
     }

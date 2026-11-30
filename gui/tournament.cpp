@@ -72,6 +72,7 @@ QJsonObject configToJson(const TournamentConfig& c) {
     o["pgnBookPath"] = c.pgnBookPath;
     o["pgnFile"] = c.pgnFile;
     o["livePgn"] = c.livePgn;
+    o["parallelGames"] = c.parallelGames;
     o["multiPv"] = c.multiPv;
     return o;
 }
@@ -99,6 +100,7 @@ TournamentConfig configFromJson(const QJsonObject& o) {
     c.pgnBookPath = o.value("pgnBookPath").toString();
     c.pgnFile = o.value("pgnFile").toString();
     c.livePgn = o.value("livePgn").toBool(true);
+    c.parallelGames = std::clamp(o.value("parallelGames").toInt(1), 1, 32);
     c.multiPv = std::max(1, o.value("multiPv").toInt(1));
     return c;
 }
@@ -135,19 +137,353 @@ double losBetween(const Standing& a, const Standing& b) {
     return normalCdf((pa - pb) / se);
 }
 
+// One tournament game running in its own pair of engine processes. The runner
+// keeps several of these alive at once; each game only reports events through
+// callbacks, so no global state is shared between parallel games.
+class TournamentGame : public QObject {
+public:
+    using LogFn = std::function<void(const QString&)>;
+    using InfoFn = std::function<void(int, const QString&, const EngineInfo&)>;
+    using SearchFn = std::function<void(int, const QString&, const QString&)>;
+    using MoveFn = std::function<void(const QString&, Move)>;
+    using ClockFn = std::function<void(qint64, qint64)>;
+    using FinishFn = std::function<void(GameResult, const QString&, const QString&, const QString&)>;
+    using FailFn = std::function<void(const QString&)>;
+    using StartedFn = std::function<void()>;
+
+    TournamentGame(const TournamentConfig& config, const Book* book, int pairingIndex, int round,
+                   const EngineProfile& white, const EngineProfile& black, QObject* parent)
+        : QObject(parent), config_(config), book_(book), pairingIndex_(pairingIndex), round_(round),
+          whiteProfile_(white), blackProfile_(black) {
+        stallTimer_.setSingleShot(true);
+        stallTimer_.setTimerType(Qt::PreciseTimer);
+        stallTimer_.setInterval(60000);
+        connect(&stallTimer_, &QTimer::timeout, this, [this]() { onStallTimeout(); });
+        // A slow engine is asked to stop, then gets a short grace period to
+        // deliver its bestmove before the game is forfeited.
+        stallGraceTimer_.setSingleShot(true);
+        stallGraceTimer_.setTimerType(Qt::PreciseTimer);
+        stallGraceTimer_.setInterval(3000);
+        connect(&stallGraceTimer_, &QTimer::timeout, this, [this]() { onStallGraceTimeout(); });
+    }
+    ~TournamentGame() override { stop(); }
+
+    LogFn onLog;
+    InfoFn onInfo;
+    SearchFn onSearchStarted;
+    MoveFn onMoved;
+    ClockFn onClocks;
+    FinishFn onFinished;
+    FailFn onFailed;
+    StartedFn onStarted;
+
+    int pairingIndex() const { return pairingIndex_; }
+    Game* game() const { return game_; }
+    QString whiteName() const { return whiteProfile_.name; }
+    QString blackName() const { return blackProfile_.name; }
+    QString whiteId() const { return whiteProfile_.id; }
+    QString blackId() const { return blackProfile_.id; }
+    QString opening() const { return currentOpening_; }
+    bool isRunning() const { return running_; }
+
+    void start() {
+        if (running_ || game_) return;
+        game_ = new Game(this);
+        TimeControl tc = config_.tc;
+        tc.enabled = tc.enabled && tc.baseMs > 0;
+        game_->setTimeControl(tc);
+        GameTags tags;
+        tags.white = whiteProfile_.name;
+        tags.black = blackProfile_.name;
+        tags.event = config_.name.trimmed().isEmpty() ? QStringLiteral("ArenaGUI Tournament") : config_.name;
+        tags.round = QString::number(round_);
+        game_->newGame(QString(), tags);
+        game_->setMode(GameMode::EngineVsEngine);
+        game_->setTags(tags);
+
+        if (config_.useOpeningBook && config_.bookPlies > 0) {
+            for (int i = 0; i < config_.bookPlies; ++i) {
+                Move bm;
+                if (config_.polyglotBook && config_.polyglotBook->isLoaded()) {
+                    auto pm = config_.polyglotBook->findBestMoveForFen(game_->fen().toStdString());
+                    if (pm.has_value()) {
+                        Move cm = game_->position().parseUci(pm->toUci());
+                        if (!cm.isNull()) bm = cm;
+                    }
+                }
+                if (bm.isNull() && config_.pgnBook && !config_.pgnBook->isEmpty())
+                    bm = config_.pgnBook->probe(game_->position(), rng_);
+                if (bm.isNull() && book_) bm = book_->probe(game_->position(), rng_);
+                if (bm.isNull()) break;
+                if (!game_->play(bm)) break;
+            }
+        }
+        captureOpening();
+
+        connect(game_, &Game::moved, this, [this](int, Move lastMove, const QString&) {
+            if (!running_ || !game_ || stopped_) return;
+            if (onMoved) onMoved(game_->fen(), lastMove);
+            ++lastMoveCount_;
+            // Keep the most specific opening name seen during the first moves.
+            if (game_->ply() <= 24) captureOpening();
+
+            if (haveMoveEval_ && !game_->finished()) {
+                haveMoveEval_ = false;
+                if (lastSignedCp_ >= config_.resignCp) {
+                    if (resignSide_ != WHITE) { resignSide_ = WHITE; resignStreak_ = 0; }
+                    ++resignStreak_; drawStreak_ = 0;
+                    if (resignStreak_ >= config_.resignMoves) {
+                        finishCurrentGame(GameResult::WhiteWin, tr("Adjudicated: resign"));
+                        return;
+                    }
+                } else if (lastSignedCp_ <= -config_.resignCp) {
+                    if (resignSide_ != BLACK) { resignSide_ = BLACK; resignStreak_ = 0; }
+                    ++resignStreak_; drawStreak_ = 0;
+                    if (resignStreak_ >= config_.resignMoves) {
+                        finishCurrentGame(GameResult::BlackWin, tr("Adjudicated: resign"));
+                        return;
+                    }
+                } else if (std::abs(lastSignedCp_) <= config_.drawCp) {
+                    ++drawStreak_; resignStreak_ = 0; resignSide_ = -1;
+                    if (drawStreak_ >= config_.drawMoves && lastMoveCount_ > 40) {
+                        finishCurrentGame(GameResult::Draw, tr("Adjudicated: draw"));
+                        return;
+                    }
+                } else {
+                    resignStreak_ = 0; drawStreak_ = 0; resignSide_ = -1;
+                }
+            } else {
+                haveMoveEval_ = false;
+            }
+
+            if (lastMoveCount_ > config_.maxMoves) {
+                finishCurrentGame(GameResult::Draw, tr("Move limit reached"));
+                return;
+            }
+            if (game_->finished()) return;
+            scheduleMove(game_->position().stm);
+        });
+        connect(game_, &Game::flagFell, this, [this](int color) {
+            if (!game_ || !running_ || game_->finished()) return;
+            if (color == WHITE) finishCurrentGame(GameResult::BlackWin, tr("White lost on time"));
+            else finishCurrentGame(GameResult::WhiteWin, tr("Black lost on time"));
+        });
+        connect(game_, &Game::gameEnded, this, [this](GameResult r, const QString& reason) {
+            if (game_) finishCurrentGame(r, reason);
+        });
+        connect(game_, &Game::clockChanged, this, [this](int, qint64) {
+            if (game_ && onClocks) onClocks(game_->remainingMs(WHITE), game_->remainingMs(BLACK));
+        });
+
+        white_ = new EngineWorker(whiteProfile_, this);
+        black_ = new EngineWorker(blackProfile_, this);
+        white_->setLogging(true);
+        black_->setLogging(true);
+
+        auto hook = [this](EngineWorker* w, int side) {
+            connect(w, &EngineWorker::logLine, this, [this](const QString& t, bool) {
+                if (onLog) onLog(t);
+            });
+            connect(w, &EngineWorker::info, this, [this, w, side](const EngineInfo& info) {
+                if (!game_ || game_->finished() || !running_) return;
+                // Any info line proves the engine is alive; keep the stall
+                // watchdog from firing while it is genuinely thinking.
+                if (!stallGrace_ && side == pendingSide_ && stallTimer_.isActive())
+                    stallTimer_.start();
+                if (onInfo) onInfo(side, w->name(), info);
+                if (info.multipv != 1 || info.pv.isEmpty()) return;
+                int cp = 0;
+                if (info.hasMate) cp = info.mate > 0 ? 20000 - info.mate * 10 : -20000 - info.mate * 10;
+                else cp = info.scoreCp;
+                cp = std::clamp(cp, -20000, 20000);
+                lastSignedCp_ = side == WHITE ? cp : -cp;
+                haveMoveEval_ = true;
+            });
+            connect(w, &EngineWorker::bestMove, this, [this, side](const QString& mv, const QString& ponder) {
+                onBestMove(side, mv, ponder);
+            });
+            connect(w, &EngineWorker::engineDied, this, [this, side](const QString& reason) {
+                onEngineDied(side, reason);
+            });
+        };
+        hook(white_, WHITE);
+        hook(black_, BLACK);
+
+        QString err;
+        if (!white_->start(&err) || !black_->start(&err)) {
+            stopped_ = true;
+            if (onFailed) onFailed(tr("Engine start failed: %1").arg(err));
+            return;
+        }
+
+        running_ = true;
+        lastMoveCount_ = 0;
+        lastSignedCp_ = 0;
+        resignStreak_ = drawStreak_ = 0;
+        resignSide_ = -1;
+        haveMoveEval_ = false;
+        if (onStarted) onStarted();
+        QTimer::singleShot(5, this, [this]() {
+            if (game_ && running_ && !game_->finished()) scheduleMove(WHITE);
+        });
+    }
+
+    // Abandon the game without reporting a result. Used when the tournament is
+    // stopped; the pairing is replayed when the tournament is resumed.
+    void stop() {
+        stopped_ = true;
+        running_ = false;
+        pendingSide_ = -1;
+        stallTimer_.stop();
+        stallGraceTimer_.stop();
+        if (white_) { white_->stop(); white_->quitGracefully(); }
+        if (black_) { black_->stop(); black_->quitGracefully(); }
+    }
+
+private:
+    void captureOpening() {
+        if (!game_) return;
+        const QString name = openings::nameFor(game_->position());
+        if (!name.isEmpty()) currentOpening_ = name;
+    }
+
+    void scheduleMove(int side) {
+        if (!game_ || game_->finished() || !running_ || stopped_) return;
+        EngineWorker* w = side == WHITE ? white_ : black_;
+        if (!w) return;
+        pendingSide_ = side;
+        if (!w->isReady()) {
+            QTimer::singleShot(20, this, [this, side]() { scheduleMove(side); });
+            return;
+        }
+        GoParams p;
+        qint64 whiteMs = game_->remainingMs(WHITE);
+        qint64 blackMs = game_->remainingMs(BLACK);
+        p.wtime = int(std::max<qint64>(1, whiteMs));
+        p.btime = int(std::max<qint64>(1, blackMs));
+        p.winc = int(game_->timeControl().incMs);
+        p.binc = int(game_->timeControl().incMs);
+        if (!game_->timeControl().enabled) p.movetime = 3000;
+        // Allow a slow engine to use up to a quarter of its own clock (plus
+        // 5 s), but never watch it for less than a minute: fast, clock-aware
+        // engines can legitimately think for tens of seconds near the end.
+        const qint64 ownMs = side == WHITE ? whiteMs : blackMs;
+        stallTimer_.setInterval(int(std::clamp<qint64>(ownMs / 4 + 5000, 60000, 600000)));
+        stallGraceTimer_.stop();
+        stallGrace_ = false;
+        if (onSearchStarted) onSearchStarted(side, w->name(), game_->fen());
+        // The worker replays the command set by setPosition() on every go(), so
+        // it has to be refreshed for each move - otherwise the engine keeps
+        // searching the previous position and answers with an illegal move.
+        w->setChess960(game_->position().isChess960());
+        w->setPosition(QString::fromStdString(game_->position().fen()), QString());
+        w->go(p);
+        stallTimer_.start();
+    }
+
+    void onBestMove(int side, const QString& move, const QString& ponder) {
+        Q_UNUSED(ponder);
+        if (!game_ || game_->finished() || !running_ || stopped_) return;
+        if (side != pendingSide_) return;
+        pendingSide_ = -1;
+        stallTimer_.stop();
+        stallGraceTimer_.stop();
+        stallGrace_ = false;
+        if (move.isEmpty() || move == "0000" || move == "(none)") {
+            // engine gave nothing: treat as loss if it has no legal move
+            if (!game_->position().anyLegalMove()) return; // gameEnded handles it
+            finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin,
+                              tr("Engine returned no move"));
+            return;
+        }
+        Move m = game_->position().parseUci(move.toStdString());
+        if (m.isNull() || !game_->play(m)) {
+            MoveList list;
+            list.reserve(256);
+            game_->position().genMoves(list);
+            for (Move cand : list) {
+                if (game_->position().isLegal(cand) && game_->play(cand)) return;
+            }
+            finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin,
+                              tr("Illegal move from engine"));
+        }
+    }
+
+    void onEngineDied(int side, const QString& reason) {
+        if (!running_ || !game_ || game_->finished() || stopped_) return;
+        if (onLog) onLog(reason);
+        finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin,
+                          tr("Engine failure"));
+    }
+
+    void onStallTimeout() {
+        if (!running_ || !game_ || game_->finished() || pendingSide_ < 0 || stallGrace_ || stopped_) return;
+        const int side = pendingSide_;
+        EngineWorker* w = side == WHITE ? white_ : black_;
+        if (onLog) onLog(tr("Engine %1 is still thinking; asking it to finish the move.")
+                             .arg(side == WHITE ? whiteProfile_.name : blackProfile_.name));
+        qDebug().noquote() << "[tour] stall watchdog:" << (side == WHITE ? whiteProfile_.name : blackProfile_.name)
+                           << "searching =" << (w && w->isSearching()) << "- sending stop, grace 3000 ms";
+        if (w) w->requestStopKeepResult();
+        stallGrace_ = true;
+        stallGraceTimer_.start();
+    }
+
+    void onStallGraceTimeout() {
+        if (!running_ || !game_ || game_->finished() || pendingSide_ < 0 || stopped_) return;
+        const int side = pendingSide_;
+        pendingSide_ = -1;
+        stallGrace_ = false;
+        qDebug().noquote() << "[tour] stall confirmed:" << (side == WHITE ? whiteProfile_.name : blackProfile_.name)
+                           << "did not deliver a bestmove after stop";
+        finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin,
+                          tr("Engine did not answer (stall)"));
+    }
+
+    void finishCurrentGame(GameResult result, const QString& reason) {
+        if (!game_ || finishing_ || stopped_) return;
+        finishing_ = true;
+        running_ = false;
+        pendingSide_ = -1;
+        stallTimer_.stop();
+        stallGraceTimer_.stop();
+        GameResult finalResult = game_->finished() ? game_->result() : result;
+        if (!game_->finished()) game_->forceResult(finalResult, reason);
+        game_->stopClock();
+        const QString pgn = game_->pgn();
+        const QString openingName = currentOpening_;
+        if (white_) { white_->stop(); white_->quitGracefully(); }
+        if (black_) { black_->stop(); black_->quitGracefully(); }
+        if (onFinished) onFinished(finalResult, reason, pgn, openingName);
+    }
+
+    TournamentConfig config_;
+    const Book* book_ = nullptr;
+    int pairingIndex_ = -1;
+    int round_ = 1;
+    EngineProfile whiteProfile_, blackProfile_;
+    Game* game_ = nullptr;
+    EngineWorker* white_ = nullptr;
+    EngineWorker* black_ = nullptr;
+    QTimer stallTimer_;
+    QTimer stallGraceTimer_;
+    bool stallGrace_ = false;
+    bool running_ = false;
+    bool finishing_ = false;
+    bool stopped_ = false;
+    int resignStreak_ = 0, drawStreak_ = 0;
+    int resignSide_ = -1;
+    int lastSignedCp_ = 0;
+    bool haveMoveEval_ = false;
+    int lastMoveCount_ = 0;
+    int pendingSide_ = -1;
+    QString currentOpening_;
+    std::mt19937 rng_{std::random_device{}()};
+};
+
 TournamentRunner::TournamentRunner(const TournamentConfig& config, EngineRegistry* registry, QObject* parent)
     : QObject(parent), config_(config), registry_(registry) {
     livePgnPath_ = config_.livePgn ? livePgnPathFor(config_.pgnFile) : QString();
-    stallTimer_.setSingleShot(true);
-    stallTimer_.setTimerType(Qt::PreciseTimer);
-    stallTimer_.setInterval(60000);
-    connect(&stallTimer_, &QTimer::timeout, this, &TournamentRunner::onStallTimeout);
-    // A slow engine is asked to stop, then gets a short grace period to deliver
-    // its bestmove before the game is forfeited.
-    stallGraceTimer_.setSingleShot(true);
-    stallGraceTimer_.setTimerType(Qt::PreciseTimer);
-    stallGraceTimer_.setInterval(3000);
-    connect(&stallGraceTimer_, &QTimer::timeout, this, &TournamentRunner::onStallGraceTimeout);
     for (const QString& id : config_.engineIds) {
         if (EngineProfile* p = registry_->find(id)) {
             Standing s;
@@ -165,9 +501,14 @@ TournamentRunner::~TournamentRunner() {
     // harmless and keeps the state current.
     if (running_) {
         running_ = false;
-        if (!pairings_.isEmpty() && gameIndex_ < pairings_.size()) saveState();
+        if (!pairings_.isEmpty() && completedCount_ < pairings_.size()) saveState();
     }
-    cleanupGame();
+    for (TournamentGame* g : active_) {
+        g->stop();
+        g->deleteLater();
+    }
+    active_.clear();
+    featured_ = nullptr;
 }
 
 Standing& TournamentRunner::standingFor(const QString& id) {
@@ -240,12 +581,6 @@ double TournamentRunner::losVsLeader(const Standing& s) const {
     return losBetween(s, leader);
 }
 
-void TournamentRunner::captureOpening() {
-    if (!game_) return;
-    const QString name = openings::nameFor(game_->position());
-    if (!name.isEmpty()) currentOpening_ = name;
-}
-
 void TournamentRunner::rebuildResultsFromPgn() {
     if (config_.pgnFile.trimmed().isEmpty() || !QFile::exists(config_.pgnFile)) return;
     std::vector<PgnGameInfo> games;
@@ -254,10 +589,11 @@ void TournamentRunner::rebuildResultsFromPgn() {
     QHash<QString, QString> idByName;
     for (const Standing& s : standings_) idByName.insert(s.name, s.engineId);
 
-    const int limit = std::min<int>(gameIndex_, int(games.size()));
+    const int limit = std::min<int>(completedCount_, int(games.size()));
     for (int i = 0; i < limit; ++i) {
         const PgnGameInfo& info = games[size_t(i)];
         GameRecord record;
+        record.pairingIndex = i;
         record.whiteId = idByName.value(info.white);
         record.blackId = idByName.value(info.black);
         if (record.whiteId.isEmpty() || record.blackId.isEmpty()) continue;
@@ -309,27 +645,31 @@ void TournamentRunner::buildPairings() {
 void TournamentRunner::start() {
     if (running_) return;
     if (!resumed_) {
+        results_.clear();
         buildPairings();
-        gameIndex_ = 0;
+        completed_.fill(false, pairings_.size());
+        completedCount_ = 0;
     }
     resumed_ = false;
+    if (completed_.size() != pairings_.size()) completed_.resize(pairings_.size());
     if (pairings_.isEmpty()) {
         emit logMessage(tr("Nothing to play: add at least two engines."));
         return;
     }
     running_ = true;
-    if (gameIndex_ > 0)
+    const int parallel = std::clamp(config_.parallelGames, 1, 32);
+    if (completedCount_ > 0)
         emit logMessage(tr("Tournament resumed: %1 of %2 games already played.")
-                            .arg(gameIndex_).arg(pairings_.size()));
+                            .arg(completedCount_).arg(pairings_.size()));
     else
-        emit logMessage(tr("Tournament started: %1 games.").arg(pairings_.size()));
+        emit logMessage(tr("Tournament started: %1 games%2.")
+                            .arg(pairings_.size())
+                            .arg(parallel > 1 ? tr(", %1 at a time").arg(parallel) : QString()));
     // Write the save immediately so even a crash during the first game can be
-    // resumed (the interrupted game is replayed).
+    // resumed (unfinished games are replayed).
     saveState();
-    if (!startNextGame()) {
-        running_ = false;
-        emit finished();
-    }
+    launchGames();
+    maybeFinish();
 }
 
 void TournamentRunner::resumeFromSave(const TournamentSave& save) {
@@ -338,8 +678,43 @@ void TournamentRunner::resumeFromSave(const TournamentSave& save) {
     pairings_ = save.pairings;
     standings_ = save.standings;
     results_ = save.results;
-    gameIndex_ = std::clamp(save.gameIndex, 0, int(pairings_.size()));
     resumed_ = !pairings_.isEmpty();
+
+    const int legacyDone = std::clamp(save.gameIndex, 0, int(pairings_.size()));
+    completed_.fill(false, pairings_.size());
+    completedCount_ = 0;
+
+    bool anyIndex = false;
+    for (const GameRecord& r : results_) {
+        if (r.pairingIndex >= 0) { anyIndex = true; break; }
+    }
+    if (!anyIndex) {
+        // Saves from before parallel play: the first gameIndex pairings were
+        // completed in order, and results were appended in that same order.
+        completedCount_ = legacyDone;
+        for (int i = 0; i < completedCount_; ++i) completed_[i] = true;
+        for (int i = 0; i < results_.size() && i < completedCount_; ++i)
+            results_[i].pairingIndex = i;
+    } else {
+        for (GameRecord& r : results_) {
+            int idx = r.pairingIndex;
+            if (idx < 0 || idx >= pairings_.size() || completed_[idx]) {
+                idx = -1;
+                for (int i = 0; i < pairings_.size(); ++i) {
+                    if (completed_[i]) continue;
+                    if (pairings_[i].whiteId == r.whiteId && pairings_[i].blackId == r.blackId) {
+                        idx = i;
+                        break;
+                    }
+                }
+            }
+            if (idx >= 0 && !completed_[idx]) {
+                completed_[idx] = true;
+                ++completedCount_;
+                r.pairingIndex = idx;
+            }
+        }
+    }
 
     // Make sure every participant still has a standings row, even if the save
     // predates an engine or an entry was lost.
@@ -360,350 +735,230 @@ void TournamentRunner::resumeFromSave(const TournamentSave& save) {
         standings_.push_back(s);
     }
     sortStandings();
+
     // Saves written before the statistics feature have no per-game records.
     // Recover them from the tournament PGN so head-to-head/opening tables are
     // complete instead of starting from the resume point.
-    if (results_.isEmpty() && gameIndex_ > 0) rebuildResultsFromPgn();
+    if (results_.isEmpty() && completedCount_ > 0) {
+        rebuildResultsFromPgn();
+        for (int i = 0; i < results_.size(); ++i) results_[i].pairingIndex = i;
+    }
 }
 
 void TournamentRunner::stop() {
+    if (!running_ && active_.isEmpty()) return;
     running_ = false;
-    if (game_) {
-        game_->stopClock();
-        game_->abortGame(tr("Tournament aborted"));
+    featured_ = nullptr;
+    for (TournamentGame* game : active_) {
+        game->stop();
+        game->deleteLater();
     }
-    cleanupGame();
-    // The interrupted game was not written to the PGN or the standings, so the
-    // save still points at it and resume replays it.
+    active_.clear();
+    // Unfinished games were not written to the PGN, results or standings, so
+    // the save keeps them unplayed and resuming replays them.
     if (!pairings_.isEmpty()) {
-        if (gameIndex_ >= pairings_.size()) removeStateFile();
+        if (completedCount_ >= pairings_.size()) removeStateFile();
         else saveState();
     }
     emit logMessage(tr("Tournament stopped."));
     emit finished();
 }
 
-void TournamentRunner::cleanupGame() {
-    if (white_) { white_->quitGracefully(); white_->deleteLater(); white_ = nullptr; }
-    if (black_) { black_->quitGracefully(); black_->deleteLater(); black_ = nullptr; }
-    if (game_) { game_->deleteLater(); game_ = nullptr; }
-    pendingSide_ = -1;
-    stallTimer_.stop();
-    stallGraceTimer_.stop();
-    stallGrace_ = false;
-    resignStreak_ = drawStreak_ = 0;
-    resignSide_ = -1;
-    haveMoveEval_ = false;
+Game* TournamentRunner::currentGame() const {
+    return featured_ ? featured_->game() : nullptr;
 }
 
-bool TournamentRunner::startNextGame() {
-    if (!running_) return false;
-    cleanupGame();
-    if (gameIndex_ >= pairings_.size()) {
-        running_ = false;
-        removeStateFile();
-        emit logMessage(tr("Tournament finished."));
-        emit standingsChanged();
-        emit finished();
-        return false;
-    }
-
-    const Pairing& pair = pairings_[gameIndex_];
-    EngineProfile* wp = registry_->find(pair.whiteId);
-    EngineProfile* bp = registry_->find(pair.blackId);
-    if (!wp || !bp) {
-        emit logMessage(tr("Engine missing, skipping game %1.").arg(gameIndex_ + 1));
-        ++gameIndex_;
-        return startNextGame();
-    }
-    whiteProfile_ = *wp;
-    blackProfile_ = *bp;
-    currentWhiteName_ = wp->name;
-    currentBlackName_ = bp->name;
-
-    game_ = new Game(this);
-    TimeControl tc = config_.tc;
-    tc.enabled = tc.enabled && tc.baseMs > 0;
-    game_->setTimeControl(tc);
-    GameTags tags;
-    tags.white = wp->name;
-    tags.black = bp->name;
-    tags.event = config_.name.trimmed().isEmpty() ? QStringLiteral("ArenaGUI Tournament") : config_.name;
-    tags.round = QString::number(gameIndex_ / std::max<size_t>(1, pairings_.size() / std::max(1, config_.cycles)) + 1);
-    game_->newGame(QString(), tags);
-    game_->setMode(GameMode::EngineVsEngine);
-
-    game_->setTags(tags);
-
-    if (config_.useOpeningBook && config_.bookPlies > 0) {
-        for (int i = 0; i < config_.bookPlies; ++i) {
-            Move bm;
-            if (config_.polyglotBook && config_.polyglotBook->isLoaded()) {
-                auto pm = config_.polyglotBook->findBestMoveForFen(game_->fen().toStdString());
-                if (pm.has_value()) {
-                    Move cm = game_->position().parseUci(pm->toUci());
-                    if (!cm.isNull()) bm = cm;
-                }
-            }
-            if (bm.isNull() && config_.pgnBook && !config_.pgnBook->isEmpty())
-                bm = config_.pgnBook->probe(game_->position(), rng_);
-            if (bm.isNull()) bm = book_.probe(game_->position(), rng_);
-            if (bm.isNull()) break;
-            if (!game_->play(bm)) break;
+int TournamentRunner::nextUncompletedPairing() const {
+    for (int i = 0; i < pairings_.size(); ++i) {
+        if (i < completed_.size() && completed_[i]) continue;
+        bool inFlight = false;
+        for (TournamentGame* game : active_) {
+            if (game->pairingIndex() == i) { inFlight = true; break; }
         }
+        if (!inFlight) return i;
     }
-    captureOpening();
-    writeLivePgn();
-
-    connect(game_, &Game::moved, this, [this](int, Move lastMove, const QString&) {
-        if (!running_ || !game_) return;
-        emit gamePositionChanged(game_->fen(), lastMove);
-        emit gameClocks(game_->remainingMs(WHITE), game_->remainingMs(BLACK));
-        ++lastMoveCount_;
-        // Keep the most specific opening name seen during the first moves.
-        if (game_->ply() <= 24) captureOpening();
-
-        if (haveMoveEval_ && !game_->finished()) {
-            haveMoveEval_ = false;
-            if (lastSignedCp_ >= config_.resignCp) {
-                if (resignSide_ != WHITE) { resignSide_ = WHITE; resignStreak_ = 0; }
-                ++resignStreak_; drawStreak_ = 0;
-                if (resignStreak_ >= config_.resignMoves) {
-                    finishCurrentGame(GameResult::WhiteWin, tr("Adjudicated: resign"));
-                    return;
-                }
-            } else if (lastSignedCp_ <= -config_.resignCp) {
-                if (resignSide_ != BLACK) { resignSide_ = BLACK; resignStreak_ = 0; }
-                ++resignStreak_; drawStreak_ = 0;
-                if (resignStreak_ >= config_.resignMoves) {
-                    finishCurrentGame(GameResult::BlackWin, tr("Adjudicated: resign"));
-                    return;
-                }
-            } else if (std::abs(lastSignedCp_) <= config_.drawCp) {
-                ++drawStreak_; resignStreak_ = 0; resignSide_ = -1;
-                if (drawStreak_ >= config_.drawMoves && lastMoveCount_ > 40) {
-                    finishCurrentGame(GameResult::Draw, tr("Adjudicated: draw"));
-                    return;
-                }
-            } else {
-                resignStreak_ = 0; drawStreak_ = 0; resignSide_ = -1;
-            }
-        } else {
-            haveMoveEval_ = false;
-        }
-
-        if (lastMoveCount_ > config_.maxMoves) {
-            finishCurrentGame(GameResult::Draw, tr("Move limit reached"));
-            return;
-        }
-        if (game_->finished()) return;
-        writeLivePgn();
-        scheduleMove(game_->position().stm);
-    });
-    connect(game_, &Game::flagFell, this, [this](int color) {
-        if (!game_ || !running_ || game_->finished()) return;
-        if (color == WHITE) finishCurrentGame(GameResult::BlackWin, tr("White lost on time"));
-        else finishCurrentGame(GameResult::WhiteWin, tr("Black lost on time"));
-    });
-    connect(game_, &Game::gameEnded, this, [this](GameResult r, const QString& reason) {
-        if (game_) finishCurrentGame(r, reason);
-    });
-    connect(game_, &Game::clockChanged, this, [this](int, qint64) {
-        if (game_) emit gameClocks(game_->remainingMs(WHITE), game_->remainingMs(BLACK));
-    });
-
-    white_ = new EngineWorker(whiteProfile_, this);
-    black_ = new EngineWorker(blackProfile_, this);
-    white_->setLogging(true);
-    black_->setLogging(true);
-
-    auto hook = [this](EngineWorker* w, int side) {
-        connect(w, &EngineWorker::logLine, this, [this](const QString& t, bool) { emit logMessage(t); });
-        connect(w, &EngineWorker::info, this, [this, w, side](const EngineInfo& info) {
-            if (!game_ || game_->finished()) return;
-            // Any info line proves the engine is alive; keep the stall watchdog
-            // from firing while it is genuinely thinking.
-            if (!stallGrace_ && side == pendingSide_ && stallTimer_.isActive())
-                stallTimer_.start();
-            emit engineThinking(side, w->name(), info);
-            if (info.multipv != 1 || info.pv.isEmpty()) return;
-            int cp = 0;
-            if (info.hasMate) cp = info.mate > 0 ? 20000 - info.mate * 10 : -20000 - info.mate * 10;
-            else cp = info.scoreCp;
-            cp = std::clamp(cp, -20000, 20000);
-            lastSignedCp_ = side == WHITE ? cp : -cp;
-            haveMoveEval_ = true;
-        });
-        connect(w, &EngineWorker::bestMove, this, [this, side](const QString& mv, const QString& ponder) {
-            onBestMove(side, mv, ponder);
-        });
-        connect(w, &EngineWorker::engineDied, this, [this, side](const QString& reason) {
-            onEngineDied(side, reason);
-        });
-    };
-    hook(white_, WHITE);
-    hook(black_, BLACK);
-
-    QString err;
-    if (!white_->start(&err) || !black_->start(&err)) {
-        emit logMessage(tr("Engine start failed: %1").arg(err));
-        ++gameIndex_;
-        cleanupGame();
-        return startNextGame();
-    }
-
-    emit gameStarted(gameIndex_ + 1, currentWhiteName_, currentBlackName_);
-    emit gamePositionChanged(game_->fen(), Move());
-    emit progress(gameIndex_, pairings_.size());
-    lastMoveCount_ = 0;
-    lastSignedCp_ = 0;
-    resignStreak_ = drawStreak_ = 0;
-    resignSide_ = -1;
-    haveMoveEval_ = false;
-
-    QTimer::singleShot(5, this, [this]() {
-        if (game_ && running_ && !game_->finished()) scheduleMove(WHITE);
-    });
-    return true;
+    return -1;
 }
 
-void TournamentRunner::scheduleMove(int side) {
-    if (!game_ || game_->finished() || !running_) return;
-    EngineWorker* w = side == WHITE ? white_ : black_;
-    if (!w) return;
-    pendingSide_ = side;
-    if (!w->isReady()) {
-        QTimer::singleShot(20, this, [this, side]() { scheduleMove(side); });
+void TournamentRunner::launchGames() {
+    if (!running_) return;
+    const int parallel = std::clamp(config_.parallelGames, 1, 32);
+    while (running_ && active_.size() < parallel) {
+        const int idx = nextUncompletedPairing();
+        if (idx < 0) break;
+        const Pairing& pair = pairings_[idx];
+        EngineProfile* wp = registry_->find(pair.whiteId);
+        EngineProfile* bp = registry_->find(pair.blackId);
+        if (!wp || !bp) {
+            emit logMessage(tr("Engine missing, skipping game %1.").arg(idx + 1));
+            if (!completed_[idx]) {
+                completed_[idx] = true;
+                ++completedCount_;
+            }
+            emit progress(completedCount_, pairings_.size());
+            continue;
+        }
+
+        const int gamesPerCycle = std::max(1, int(pairings_.size()) / std::max(1, config_.cycles));
+        const int round = std::min(std::max(1, config_.cycles), idx / gamesPerCycle + 1);
+        auto* game = new TournamentGame(config_, &book_, idx, round, *wp, *bp, this);
+        game->onLog = [this](const QString& text) { emit logMessage(text); };
+        game->onInfo = [this, game](int side, const QString& name, const EngineInfo& info) {
+            if (game != featured_) return;
+            emit engineThinking(side, name, info);
+        };
+        game->onSearchStarted = [this, game](int side, const QString& name, const QString& fen) {
+            if (game != featured_) return;
+            emit engineSearchStarted(side, name, fen);
+        };
+        game->onMoved = [this, game](const QString& fen, Move lastMove) {
+            if (!running_ || game != featured_ || !game->game()) return;
+            emit gamePositionChanged(fen, lastMove);
+            writeLivePgnText(game->game()->pgn());
+        };
+        game->onClocks = [this, game](qint64 whiteMs, qint64 blackMs) {
+            if (game != featured_) return;
+            emit gameClocks(whiteMs, blackMs);
+        };
+        game->onFinished = [this, game](GameResult result, const QString& reason,
+                                        const QString& pgn, const QString& opening) {
+            onGameFinished(game, result, reason, pgn, opening);
+        };
+        game->onFailed = [this, game](const QString& reason) {
+            onGameFailed(game, reason);
+        };
+        game->onStarted = [this, game]() {
+            if (!running_) return;
+            if (!featured_) setFeatured(game);
+        };
+        active_.push_back(game);
+        game->start();
+    }
+    if (active_.isEmpty()) maybeFinish();
+}
+
+void TournamentRunner::setFeatured(TournamentGame* game) {
+    if (featured_ == game) return;
+    featured_ = game;
+    if (!game) return;
+    currentWhiteName_ = game->whiteName();
+    currentBlackName_ = game->blackName();
+    emit gameStarted(game->pairingIndex() + 1, currentWhiteName_, currentBlackName_);
+    if (Game* activeGame = game->game()) {
+        emit gamePositionChanged(activeGame->fen(), Move());
+        emit gameClocks(activeGame->remainingMs(WHITE), activeGame->remainingMs(BLACK));
+        writeLivePgnText(activeGame->pgn());
+    }
+}
+
+void TournamentRunner::dropGame(TournamentGame* game) {
+    active_.removeAll(game);
+    if (featured_ == game) featured_ = nullptr;
+    game->stop();
+    game->deleteLater();
+}
+
+void TournamentRunner::onGameFinished(TournamentGame* game, GameResult result,
+                                      const QString& reason, const QString& pgn,
+                                      const QString& opening) {
+    if (!running_) return;
+    const int idx = game->pairingIndex();
+    if (idx < 0 || idx >= pairings_.size()) {
+        dropGame(game);
         return;
     }
-    GoParams p;
-    qint64 whiteMs = game_->remainingMs(WHITE);
-    qint64 blackMs = game_->remainingMs(BLACK);
-    p.wtime = int(std::max<qint64>(1, whiteMs));
-    p.btime = int(std::max<qint64>(1, blackMs));
-    p.winc = int(game_->timeControl().incMs);
-    p.binc = int(game_->timeControl().incMs);
-    if (!game_->timeControl().enabled) p.movetime = 3000;
-    // Allow a slow engine to use up to a quarter of its own clock (plus 5 s),
-    // but never watch it for less than a minute: fast, clock-aware engines can
-    // legitimately think for tens of seconds near the end of a long game.
-    const qint64 ownMs = side == WHITE ? whiteMs : blackMs;
-    stallTimer_.setInterval(int(std::clamp<qint64>(ownMs / 4 + 5000, 60000, 600000)));
-    stallGraceTimer_.stop();
-    stallGrace_ = false;
-    emit engineSearchStarted(side, w->name(), game_->fen());
-    // The worker replays the command set by setPosition() on every go(), so it has
-    // to be refreshed for each move - otherwise the engine keeps searching the
-    // previous (or starting) position and answers with an illegal move.
-    w->setChess960(game_->position().isChess960());
-    w->setPosition(QString::fromStdString(game_->position().fen()), QString());
-    w->go(p);
-    stallTimer_.start();
-}
-
-void TournamentRunner::onBestMove(int side, const QString& move, const QString& ponder) {
-    Q_UNUSED(ponder);
-    if (!game_ || game_->finished() || !running_) return;
-    if (side != pendingSide_) return;
-    pendingSide_ = -1;
-    stallTimer_.stop();
-    stallGraceTimer_.stop();
-    stallGrace_ = false;
-    if (move.isEmpty() || move == "0000" || move == "(none)") {
-        // engine gave nothing: treat as loss if it has no legal move
-        if (!game_->position().anyLegalMove()) return; // gameEnded handles it
-        finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin, tr("Engine returned no move"));
-        return;
-    }
-    Move m = game_->position().parseUci(move.toStdString());
-    if (m.isNull() || !game_->play(m)) {
-        MoveList list;
-        list.reserve(256);
-        game_->position().genMoves(list);
-        for (Move cand : list) {
-            if (game_->position().isLegal(cand) && game_->play(cand)) return;
-        }
-        finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin, tr("Illegal move from engine"));
-    }
-}
-
-void TournamentRunner::onEngineDied(int side, const QString& reason) {
-    if (!running_ || !game_ || game_->finished()) return;
-    emit logMessage(reason);
-    finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin, tr("Engine failure"));
-}
-
-void TournamentRunner::onStallTimeout() {
-    if (!running_ || !game_ || game_->finished() || pendingSide_ < 0 || stallGrace_) return;
-    const int side = pendingSide_;
-    EngineWorker* w = side == WHITE ? white_ : black_;
-    emit logMessage(tr("Engine %1 is still thinking; asking it to finish the move.")
-                        .arg(side == WHITE ? currentWhiteName_ : currentBlackName_));
-    qDebug().noquote() << "[tour] stall watchdog:" << (side == WHITE ? currentWhiteName_ : currentBlackName_)
-                       << "searching =" << (w && w->isSearching()) << "- sending stop, grace 3000 ms";
-    if (w) w->requestStopKeepResult();
-    stallGrace_ = true;
-    stallGraceTimer_.start();
-}
-
-void TournamentRunner::onStallGraceTimeout() {
-    if (!running_ || !game_ || game_->finished() || pendingSide_ < 0) return;
-    const int side = pendingSide_;
-    pendingSide_ = -1;
-    stallGrace_ = false;
-    qDebug().noquote() << "[tour] stall confirmed:" << (side == WHITE ? currentWhiteName_ : currentBlackName_)
-                       << "did not deliver a bestmove after stop";
-    finishCurrentGame(side == WHITE ? GameResult::BlackWin : GameResult::WhiteWin,
-                      tr("Engine did not answer (stall)"));
-}
-
-void TournamentRunner::finishCurrentGame(GameResult result, const QString& reason) {
-    if (!game_ || finishing_) return;
-    finishing_ = true;
-    GameResult finalResult = game_->finished() ? game_->result() : result;
-    if (!game_->finished()) game_->forceResult(finalResult, reason);
-    game_->stopClock();
-
-    const QString pgn = game_->pgn();
-    writeLivePgn(); // final move, result and termination in the broadcast file
-    writePgn(pgn);
 
     GameRecord record;
-    record.whiteId = whiteProfile_.id;
-    record.blackId = blackProfile_.id;
-    record.result = finalResult == GameResult::WhiteWin ? 1
-                  : finalResult == GameResult::BlackWin ? -1 : 0;
-    record.opening = currentOpening_;
+    record.whiteId = game->whiteId();
+    record.blackId = game->blackId();
+    record.result = result == GameResult::WhiteWin ? 1
+                  : result == GameResult::BlackWin ? -1 : 0;
+    record.opening = opening;
+    record.pairingIndex = idx;
     results_.push_back(record);
 
-    Standing& w = standingFor(whiteProfile_.id);
-    Standing& b = standingFor(blackProfile_.id);
-    w.games++;
-    b.games++;
-    if (finalResult == GameResult::WhiteWin) { w.wins++; b.losses++; }
-    else if (finalResult == GameResult::BlackWin) { b.wins++; w.losses++; }
-    else { w.draws++; b.draws++; }
+    Standing& white = standingFor(record.whiteId);
+    Standing& black = standingFor(record.blackId);
+    white.games++;
+    black.games++;
+    if (result == GameResult::WhiteWin) { white.wins++; black.losses++; }
+    else if (result == GameResult::BlackWin) { black.wins++; white.losses++; }
+    else { white.draws++; black.draws++; }
 
-    // Rank by tournament points first; wins and performance break ties.
+    if (idx < completed_.size() && !completed_[idx]) {
+        completed_[idx] = true;
+        ++completedCount_;
+    }
     sortStandings();
 
-    const QString text = finalResult == GameResult::WhiteWin ? "1-0" : finalResult == GameResult::BlackWin ? "0-1" : "1/2-1/2";
-    lastSummary_ = QString("%1 vs %2 %3 (%4)").arg(currentWhiteName_, currentBlackName_, text, reason);
-    qDebug().noquote() << "[tour] game" << (gameIndex_ + 1) << "finished:" << text << "-" << reason;
-    emit logMessage(tr("Game %1 finished: %2 (%3)").arg(gameIndex_ + 1).arg(text, reason));
-    emit gameFinished(gameIndex_ + 1, pgn, lastSummary_);
-    emit standingsChanged();
+    writePgn(pgn);
+    if (game == featured_) {
+        writeLivePgnText(pgn);
+        featured_ = nullptr;
+    }
 
-    ++gameIndex_;
-    emit progress(gameIndex_, pairings_.size());
-    if (gameIndex_ >= pairings_.size()) removeStateFile();
+    const QString text = result == GameResult::WhiteWin ? "1-0"
+                       : result == GameResult::BlackWin ? "0-1" : "1/2-1/2";
+    lastSummary_ = QString("%1 vs %2 %3 (%4)")
+                       .arg(game->whiteName(), game->blackName(), text, reason);
+    qDebug().noquote() << "[tour] game" << (idx + 1) << "finished:" << text << "-" << reason;
+    emit logMessage(tr("Game %1 finished: %2 (%3)").arg(idx + 1).arg(text, reason));
+    emit gameFinished(idx + 1, pgn, lastSummary_);
+    emit standingsChanged();
+    emit progress(completedCount_, pairings_.size());
+
+    dropGame(game);
+
+    // The board and the live PGN always follow one active game. When the
+    // featured game ends, pick another one that is already running.
+    if (!featured_) {
+        for (TournamentGame* other : active_) {
+            if (other->isRunning()) { setFeatured(other); break; }
+        }
+    }
+
+    if (completedCount_ >= pairings_.size() && active_.isEmpty()) removeStateFile();
     else saveState();
-    cleanupGame();
-    finishing_ = false;
-    if (running_) QTimer::singleShot(120, this, [this]() { if (running_) startNextGame(); });
+
+    // Give the finished engine processes a moment to exit before filling the
+    // freed slot with the next pairing.
+    QTimer::singleShot(120, this, [this]() {
+        if (!running_) return;
+        launchGames();
+        maybeFinish();
+    });
 }
 
-QString TournamentRunner::currentWhiteProfileId() const { return whiteProfile_.id; }
+void TournamentRunner::onGameFailed(TournamentGame* game, const QString& reason) {
+    const int idx = game->pairingIndex();
+    if (running_) {
+        emit logMessage(tr("Game %1 could not start: %2").arg(idx + 1).arg(reason));
+        if (idx >= 0 && idx < completed_.size() && !completed_[idx]) {
+            completed_[idx] = true;
+            ++completedCount_;
+        }
+    }
+    dropGame(game);
+    emit progress(completedCount_, pairings_.size());
+    if (!running_) return;
+    if (completedCount_ >= pairings_.size()) removeStateFile();
+    else saveState();
+    QTimer::singleShot(0, this, [this]() {
+        if (!running_) return;
+        launchGames();
+        maybeFinish();
+    });
+}
+
+void TournamentRunner::maybeFinish() {
+    if (!running_) return;
+    if (completedCount_ < pairings_.size() || !active_.isEmpty()) return;
+    running_ = false;
+    removeStateFile();
+    emit logMessage(tr("Tournament finished."));
+    emit standingsChanged();
+    emit finished();
+}
 
 QString TournamentRunner::tournamentsDir() {
     // Documents/ArenaGUI/Tournaments is easy to find and survives reinstalling
@@ -807,6 +1062,7 @@ bool TournamentRunner::loadSavedTournament(const QString& name, TournamentSave* 
         r.blackId = o.value("black").toString();
         r.result = std::clamp(o.value("result").toInt(), -1, 1);
         r.opening = o.value("opening").toString();
+        r.pairingIndex = o.value("index").toInt(-1);
         if (!r.whiteId.isEmpty() && !r.blackId.isEmpty()) save->results.push_back(r);
     }
 
@@ -857,10 +1113,11 @@ bool TournamentRunner::saveState() const {
         o["black"] = r.blackId;
         o["result"] = r.result;
         o["opening"] = r.opening;
+        o["index"] = r.pairingIndex;
         results.append(o);
     }
     root["results"] = results;
-    root["gameIndex"] = gameIndex_;
+    root["gameIndex"] = completedCount_;
 
     // QSaveFile writes to a temporary file and renames atomically, so a crash
     // while saving cannot leave a half-written tournament behind.
@@ -892,9 +1149,8 @@ void TournamentRunner::writePgn(const QString& pgn) {
     }
 }
 
-void TournamentRunner::writeLivePgn() {
-    if (livePgnPath_.isEmpty() || !game_) return;
-    const QString pgn = game_->pgn();
+void TournamentRunner::writeLivePgnText(const QString& pgn) {
+    if (livePgnPath_.isEmpty() || pgn.isEmpty()) return;
     if (pgn == livePgnText_) return;
     // QSaveFile replaces the file atomically, so a broadcast tool watching it
     // never sees a half-written game.
