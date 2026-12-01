@@ -1,4 +1,4 @@
-# ArenaGUI 3.0.1
+# ArenaGUI 3.0.2
 
 ArenaGUI is a chess GUI for Windows, built with C++20 and Qt 6. It combines a
 classical Arena-style layout with a built-in UCI engine and tools for engine
@@ -8,7 +8,7 @@ testing.
 
 Prebuilt Windows x64 packages are available on the
 [Releases](https://github.com/nkralev76-hue/ArenaGUI-2.0/releases) page.
-Download `ArenaGUI-3.0.1-win64.zip`, unpack it anywhere, and run `ArenaGUI.exe`.
+Download `ArenaGUI-3.0.2-win64.zip`, unpack it anywhere, and run `ArenaGUI.exe`.
 
 ## Features
 

@@ -1042,7 +1042,9 @@ TournamentDialog::TournamentDialog(EngineRegistry* registry, QWidget* parent,
         bookFile_->setText(s.config.pgnBookPath);
         pgn_->setText(s.config.pgnFile);
         livePgn_->setChecked(s.config.livePgn);
-        parallel_->setValue(std::clamp(s.config.parallelGames, 1, 32));
+        // Parallelism is a resource setting, not a game condition. Keep the
+        // value the user currently has instead of restoring a stale value from
+        // an older save; the resume path also preserves this choice.
         for (int i = 0; i < engines_->count(); ++i) {
             auto* it = engines_->item(i);
             it->setCheckState(s.config.engineIds.contains(it->data(Qt::UserRole).toString())

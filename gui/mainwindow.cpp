@@ -2425,7 +2425,13 @@ void MainWindow::startTournament() {
         QAbstractButton* clicked = box.clickedButton();
         if (clicked != resumeButton && clicked != restartButton) return;
         if (clicked == resumeButton) {
+            // The dialog value is the current resource setting; the saved
+            // tournament value may be stale (for example an older save made
+            // with parallel=1). Keep the user's choice when resuming.
+            const int requestedParallel = std::clamp(cfg.parallelGames, 1, 32);
             cfg = saved.config;
+            cfg.parallelGames = requestedParallel;
+            saved.config.parallelGames = requestedParallel;
             resuming = true;
         } else {
             TournamentRunner::deleteSavedTournament(cfg.name);

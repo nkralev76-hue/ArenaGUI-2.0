@@ -166,6 +166,44 @@ QToolTip { background: %3; color: %1; border: 1px solid %8; padding: 5px; border
 )");
     qss = qss.arg(p.text.name(), p.window.name(), p.windowAlt.name(), p.panel.name(), p.panelAlt.name(), p.accentAlt.name(), p.textDim.name(), p.accent.name(), p.border.name());
     qss.replace("margin:  horizontal", "margin: 4px 8px");
+
+    // The Fusion style draws spin buttons almost invisibly on the dark
+    // palettes, so give them a visible background and an explicit arrow. The
+    // arrow colour follows the window lightness (light arrows on dark themes,
+    // dark arrows on the light Daylight theme).
+    const QString arrowSet = p.window.lightness() < 128
+                                 ? QStringLiteral("light")
+                                 : QStringLiteral("dark");
+    qss += QStringLiteral(R"(
+QSpinBox, QDoubleSpinBox { padding-right: 28px; }
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+  subcontrol-origin: border;
+  subcontrol-position: top right;
+  width: 18px;
+  background: %1;
+  border-left: 1px solid %2;
+  border-bottom: 1px solid %2;
+  border-top-right-radius: 6px;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+  subcontrol-origin: border;
+  subcontrol-position: bottom right;
+  width: 18px;
+  background: %1;
+  border-left: 1px solid %2;
+  border-top: 1px solid %2;
+  border-bottom-right-radius: 6px;
+}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover { background: %3; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+  image: url(:/icons/spin-up-%4.svg); width: 9px; height: 5px;
+}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+  image: url(:/icons/spin-down-%4.svg); width: 9px; height: 5px;
+}
+)")
+               .arg(p.panel.name(), p.border.name(), p.panelAlt.name(), arrowSet);
     return qss;
 }
 
