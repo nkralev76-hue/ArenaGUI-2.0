@@ -169,6 +169,7 @@ private:
     void writePgn(const QString& pgn);
     void writeLivePgnText(const QString& pgn);
     void rebuildResultsFromPgn();
+    void fillOpeningsFromPgn();
 
     TournamentConfig config_;
     EngineRegistry* registry_;

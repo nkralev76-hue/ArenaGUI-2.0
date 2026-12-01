@@ -158,6 +158,8 @@ int main(int argc, char** argv) {
             && !arena::UpdateChecker::isNewer("v2.0.9", "2.0.10")
             && arena::UpdateChecker::isNewer("v3.0.1", "3.0")
             && !arena::UpdateChecker::isNewer("3.0", "3.0")
+            && arena::UpdateChecker::isNewer("v3.0.2", "3.0.1")
+            && !arena::UpdateChecker::isNewer("3.0.1", "3.0.1")
             && !arena::UpdateChecker::isNewer("garbage", "0.0.1");
         qInfo() << "updatecheck version compare ok=" << compareOk;
         if (!compareOk) return 1;

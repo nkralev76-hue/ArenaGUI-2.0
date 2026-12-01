@@ -684,31 +684,27 @@ std::string Position::toSan(Move m) const {
         MoveList all;
         all.reserve(MAX_MOVES);
         genMoves(all);
-        std::vector<Move> sameFile, sameRank, ambiguous;
+        std::vector<Move> ambiguous;
         for (Move other : all) {
             if (other.from() == m.from() || other.to() != m.to()) continue;
             if (typeOf(board[other.from()]) != t) continue;
             if (!isLegal(other)) continue;
             ambiguous.push_back(other);
-            if (fileOf(other.from()) == fileOf(m.from())) sameFile.push_back(other);
-            if (rankOf(other.from()) == rankOf(m.from())) sameRank.push_back(other);
         }
         if (!ambiguous.empty()) {
-            bool needFile = true, needRank = true;
-            if (!sameFile.empty() && !sameRank.empty()) {
-                bool fileUnique = true;
-                for (Move other : sameFile) if (rankOf(other.from()) != rankOf(m.from())) fileUnique = false;
-                if (fileUnique) needRank = false;
-                else {
-                    bool rankUnique = true;
-                    for (Move other : sameRank) if (fileOf(other.from()) != fileOf(m.from())) rankUnique = false;
-                    if (rankUnique) needFile = false;
-                }
-            } else if (!sameFile.empty()) needFile = false;
-            else if (!sameRank.empty()) needRank = false;
-            else { needFile = false; needRank = false; }
-            if (needFile) san += char('a' + fileOf(m.from()));
-            if (needRank) san += char('1' + rankOf(m.from()));
+            // Use the file when it is unique, otherwise the rank. If another
+            // piece shares both the file and the rank, use both coordinates.
+            bool sameFile = false, sameRank = false;
+            for (Move other : ambiguous) {
+                if (fileOf(other.from()) == fileOf(m.from())) sameFile = true;
+                if (rankOf(other.from()) == rankOf(m.from())) sameRank = true;
+            }
+            if (!sameFile) san += char('a' + fileOf(m.from()));
+            else if (!sameRank) san += char('1' + rankOf(m.from()));
+            else {
+                san += char('a' + fileOf(m.from()));
+                san += char('1' + rankOf(m.from()));
+            }
         }
     }
 

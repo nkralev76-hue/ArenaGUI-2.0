@@ -2727,6 +2727,17 @@ static void selftestLog(const QString& line) {
 void MainWindow::selfTest() {
     selftestLog("=== selftest start");
 
+    // Two knights on different files and ranks can both reach d2. SAN must
+    // include the file for each move; otherwise PGN readers see an ambiguous
+    // move and tournament PGNs cannot be loaded back for statistics.
+    {
+        Position p;
+        p.setFen("4k3/8/8/8/8/5N2/8/1N2K3 w - - 0 1");
+        selftestLog(QString("san disambiguation b1d2=%1 f3d2=%2")
+                        .arg(QString::fromStdString(p.toSan(p.parseUci("b1d2"))),
+                             QString::fromStdString(p.toSan(p.parseUci("f3d2")))));
+    }
+
     // Chess960 castling: king b1, rook a1. The castle and the ordinary king
     // step b1-c1 share from/to, so the castling flag must survive every layer.
     {

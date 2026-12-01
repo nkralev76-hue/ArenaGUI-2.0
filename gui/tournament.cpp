@@ -51,6 +51,28 @@ double normalCdf(double z) {
     return 0.5 * (1.0 + std::erf(z / std::sqrt(2.0)));
 }
 
+// Walk the finished game from its starting position and keep the deepest
+// opening name found. This is more reliable than sampling only during play:
+// opening-book moves are applied before the move signal is connected, and a
+// book line can leave the ECO table between two named positions.
+QString openingNameForGame(const Game* game) {
+    if (!game) return QString();
+    Position pos;
+    if (game->startFen().isEmpty()) pos.setStartPos();
+    else if (!pos.setFen(game->startFen().toStdString())) return QString();
+
+    QString name = openings::nameFor(pos);
+    const int ply = game->ply();
+    for (int i = 0; i < ply; ++i) {
+        const Move move = game->moveAt(i);
+        if (move.isNull()) break;
+        pos.makeMove(move);
+        const QString deeper = openings::nameFor(pos);
+        if (!deeper.isEmpty()) name = deeper;
+    }
+    return name;
+}
+
 QJsonObject configToJson(const TournamentConfig& c) {
     QJsonObject o;
     o["name"] = c.name;
@@ -220,6 +242,7 @@ public:
                 if (bm.isNull() && book_) bm = book_->probe(game_->position(), rng_);
                 if (bm.isNull()) break;
                 if (!game_->play(bm)) break;
+                captureOpening();
             }
         }
         captureOpening();
@@ -455,7 +478,7 @@ private:
         if (!game_->finished()) game_->forceResult(finalResult, reason);
         game_->stopClock();
         const QString pgn = game_->pgn();
-        const QString openingName = currentOpening_;
+        const QString openingName = openingNameForGame(game_);
         if (white_) { white_->stop(); white_->quitGracefully(); }
         if (black_) { black_->stop(); black_->quitGracefully(); }
         if (onFinished) onFinished(finalResult, reason, pgn, openingName);
@@ -607,15 +630,32 @@ void TournamentRunner::rebuildResultsFromPgn() {
 
         Game game;
         QString error;
-        if (game.loadPgn(info.fullText, &error)) {
-            const int maxPly = std::min(24, game.ply());
-            for (int ply = 1; ply <= maxPly; ++ply) {
-                game.goToPly(ply);
-                const QString name = openings::nameFor(game.position());
-                if (!name.isEmpty()) record.opening = name;
-            }
-        }
+        // Older PGNs may contain an ambiguous SAN move. loadPgn() stops at the
+        // first bad token, but the moves before it are still usable for the
+        // opening name and the result tag is already known.
+        game.loadPgn(info.fullText, &error);
+        record.opening = openingNameForGame(&game);
         results_.push_back(record);
+    }
+}
+
+// Older saves stored the game result but not the opening. The tournament PGN
+// is written in the same completion order as results_, so missing names can be
+// recovered without changing the saved standings.
+void TournamentRunner::fillOpeningsFromPgn() {
+    if (config_.pgnFile.trimmed().isEmpty() || !QFile::exists(config_.pgnFile)) return;
+    std::vector<PgnGameInfo> games;
+    if (!PgnBook::listGames(config_.pgnFile, games)) return;
+
+    const int limit = std::min<int>(results_.size(), int(games.size()));
+    for (int i = 0; i < limit; ++i) {
+        if (!results_[i].opening.trimmed().isEmpty()) continue;
+        Game game;
+        QString error;
+        // Keep whatever could be parsed from a legacy PGN; an ambiguous SAN
+        // move late in the game must not discard an opening recognised earlier.
+        game.loadPgn(games[size_t(i)].fullText, &error);
+        results_[i].opening = openingNameForGame(&game);
     }
 }
 
@@ -747,6 +787,7 @@ void TournamentRunner::resumeFromSave(const TournamentSave& save) {
         rebuildResultsFromPgn();
         for (int i = 0; i < results_.size(); ++i) results_[i].pairingIndex = i;
     }
+    if (completedCount_ > 0) fillOpeningsFromPgn();
 }
 
 void TournamentRunner::stop() {
