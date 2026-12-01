@@ -1,7 +1,8 @@
 build2/
 build/
 *.exe
-!dist/ArenaGUI-2.0-win64/ArenaGUI.exe
+!dist/ArenaGUI-3.0-win64/ArenaGUI.exe
+!dist/ArenaGUI-3.0-win64/arenaengine.exe
 *.obj
 *.log
 *.png

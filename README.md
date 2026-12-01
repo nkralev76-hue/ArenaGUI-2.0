@@ -1,15 +1,36 @@
-# ArenaGUI 2.0
+# ArenaGUI 3.0
 
-Chess GUI application built with C++ and Qt 6.
+ArenaGUI is a chess GUI for Windows, built with C++20 and Qt 6. It combines a
+classical Arena-style layout with a built-in UCI engine and tools for engine
+testing.
+
+## Download
+
+Prebuilt Windows x64 packages are available on the
+[Releases](https://github.com/nkralev76-hue/ArenaGUI-2.0/releases) page.
+Download `ArenaGUI-3.0-win64.zip`, unpack it anywhere, and run `ArenaGUI.exe`.
 
 ## Features
 
-- Play and analyze chess games with UCI engines
-- Full Chess960 (Fischer Random) support, including 960 castling in the engine
-  protocol, notation and board play
-- EPD test suite runner (supports `bm`/`am` checks, including UCI move format)
-- Opening books: PGN book and Polyglot `.bin` book (load/clear from Engine menu)
-- Game/position tools and engine management
+- **Bulgarian interface** — the complete UI is translated, with English and
+  automatic system-language selection under *View → Language*.
+- Play and analyse chess games with UCI engines, including Chess960 (Fischer
+  Random) castling in the engine protocol, notation and board play.
+- **Tournaments** — round robin or gauntlet, multiple cycles, colour swaps,
+  adjudication, opening books and resumable named tournaments.
+- **Parallel games** — run up to 32 tournament games at once; the featured game
+  drives the board, clocks and live PGN.
+- **Live PGN** — `<name>-live.pgn` is rewritten after every move for broadcast
+  tools, with a viewer and a Save/Copy dialog.
+- **Extended statistics** — performance Elo relative to the field with a 95%
+  confidence interval, LOS against the leader, head-to-head matrix and ECO
+  opening statistics.
+- **Update checker** — checks GitHub once a day and offers the latest Windows
+  package.
+- EPD test suite runner (`bm`/`am` checks, including UCI move format).
+- Opening books: PGN repertoire and Polyglot `.bin` books.
+- Engine manager with UCI options, version-aware engine names, and per-engine
+  hash, threads, skill and ponder settings.
 
 ## Build
 
@@ -24,7 +45,13 @@ cmake .. -G Ninja
 ninja -j4
 ```
 
-Adjust paths and generator according to your local Qt6/MSYS2 or other toolchain setup.
+Adjust paths and generator according to your local Qt6/MSYS2 or other toolchain
+setup. The compiled Bulgarian catalog is checked in, so Qt Linguist is not
+needed for a normal build. After changing UI strings, regenerate it with:
+
+```bash
+cmake --build build --target update_translations
+```
 
 ## License
 
