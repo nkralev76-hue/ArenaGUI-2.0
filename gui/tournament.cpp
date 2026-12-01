@@ -2,6 +2,7 @@
 #include "openings.h"
 #include "../engine/book.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
@@ -141,6 +142,9 @@ double losBetween(const Standing& a, const Standing& b) {
 // keeps several of these alive at once; each game only reports events through
 // callbacks, so no global state is shared between parallel games.
 class TournamentGame : public QObject {
+    // Gives tr() the arena::TournamentGame context without requiring moc for a
+    // class that lives in this .cpp file.
+    Q_DECLARE_TR_FUNCTIONS(arena::TournamentGame)
 public:
     using LogFn = std::function<void(const QString&)>;
     using InfoFn = std::function<void(int, const QString&, const EngineInfo&)>;

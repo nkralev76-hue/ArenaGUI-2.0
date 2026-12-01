@@ -34,10 +34,26 @@ add_executable(pgncheck tests/pgncheck.cpp)
 target_link_libraries(pgncheck PRIVATE arena_core)
 
 file(GLOB GUI_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gui/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/gui/*.h ${CMAKE_CURRENT_SOURCE_DIR}/gui/dialogs/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/gui/dialogs/*.h)
-add_executable(ArenaGUI WIN32 ${GUI_SOURCES} resources/arena.qrc)
+add_executable(ArenaGUI WIN32 ${GUI_SOURCES} resources/arena.qrc resources/translations.qrc)
 target_include_directories(ArenaGUI PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gui)
 target_compile_definitions(ArenaGUI PRIVATE ARENA_VERSION="${PROJECT_VERSION}")
 target_link_libraries(ArenaGUI PRIVATE arena_core Qt6::Widgets Qt6::Svg Qt6::Network Qt6::Concurrent Qt6::Multimedia)
+
+# Regenerate the Bulgarian catalog after changing UI strings:
+#   cmake --build build2 --target update_translations
+# The compiled .qm files are checked in so a normal build needs no Qt Linguist.
+find_program(LUPDATE_EXECUTABLE lupdate)
+find_program(LRELEASE_EXECUTABLE lrelease)
+if(LUPDATE_EXECUTABLE AND LRELEASE_EXECUTABLE)
+  add_custom_target(update_translations
+    COMMAND "${LUPDATE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gui"
+            -recursive -extensions cpp,h -target-language bg_BG
+            -ts "${CMAKE_CURRENT_SOURCE_DIR}/translations/arenagui_bg.ts"
+    COMMAND "${LRELEASE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/translations/arenagui_bg.ts"
+            -qm "${CMAKE_CURRENT_SOURCE_DIR}/resources/arenagui_bg.qm"
+    COMMENT "Updating the Bulgarian translation"
+    VERBATIM)
+endif()
 
 # Ship the engine next to the GUI and deploy Qt runtime.
 add_custom_command(TARGET ArenaGUI POST_BUILD

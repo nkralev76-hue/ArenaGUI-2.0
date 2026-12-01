@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/i18n">
+        <file>arenagui_bg.qm</file>
+        <file>qtbase_bg.qm</file>
+    </qresource>
+</RCC>

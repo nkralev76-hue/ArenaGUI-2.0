@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPixmap>
@@ -23,6 +24,7 @@
 #include <QStyleFactory>
 #include <QTextStream>
 #include <QTimer>
+#include <QTranslator>
 
 #include <memory>
 
@@ -38,6 +40,34 @@ static void tourLog(const QString& line) {
 static QMutex g_logMutex;
 static QString g_appLogPath;
 static constexpr qint64 kMaxAppLogBytes = 2 * 1024 * 1024; // 2 MB
+
+// Load the Bulgarian UI unless the user chose English. The language is read
+// from the same settings store as the rest of the GUI; --lang bg|en overrides
+// it for testing.
+static void installUiTranslations(QApplication& app) {
+    QString lang;
+    const int langIndex = app.arguments().indexOf("--lang");
+    if (langIndex >= 0 && langIndex + 1 < app.arguments().size())
+        lang = app.arguments().at(langIndex + 1).trimmed().toLower();
+    if (lang.isEmpty()) {
+        QSettings st(QSettings::defaultFormat(), QSettings::UserScope,
+                     "ArenaGUI", "ArenaGUI");
+        lang = st.value("ui/language", "bg").toString().trimmed().toLower();
+    }
+    if (lang == "auto")
+        lang = QLocale::system().language() == QLocale::Bulgarian ? "bg" : "en";
+    if (lang != "bg") return;
+
+    // Standard Qt strings (dialog buttons, file dialogs) first, then ours so
+    // ArenaGUI's own translations win on the rare shared source string.
+    auto* qtTranslator = new QTranslator(&app);
+    if (qtTranslator->load(QStringLiteral(":/i18n/qtbase_bg.qm")))
+        QCoreApplication::installTranslator(qtTranslator);
+    auto* appTranslator = new QTranslator(&app);
+    if (appTranslator->load(QStringLiteral(":/i18n/arenagui_bg.qm")))
+        QCoreApplication::installTranslator(appTranslator);
+    qInfo() << "Bulgarian UI enabled";
+}
 
 static void appMessageHandler(QtMsgType type, const QMessageLogContext&, const QString& msg) {
     QMutexLocker lock(&g_logMutex);
@@ -96,6 +126,8 @@ int main(int argc, char** argv) {
         qInfo() << "selftest settings file" << probe.fileName()
                 << "engines" << QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
     }
+
+    installUiTranslations(app);
 
     qRegisterMetaType<arena::Move>("arena::Move");
     qRegisterMetaType<arena::GameResult>("arena::GameResult");

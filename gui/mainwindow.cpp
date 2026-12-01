@@ -118,7 +118,7 @@ MainWindow::MainWindow(QWidget* parent)
       // The explicit format keeps the settings store switchable: the selftest
       // redirects it to a throwaway INI file, normal runs use the native store.
       settings_(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI") {
-    setWindowTitle(QStringLiteral("ArenaGUI %1 - Chess Arena")
+    setWindowTitle(tr("ArenaGUI %1 - Chess Arena")
                        .arg(QCoreApplication::applicationVersion()));
     zob::init();
     eval::init();
@@ -613,6 +613,30 @@ void MainWindow::buildMenus() {
     viewMenu->addAction(property("statsAct").value<QAction*>());
     viewMenu->addSeparator();
     viewMenu->addAction(property("themeAct").value<QAction*>());
+    viewMenu->addSeparator();
+
+    // Language choice is applied at startup by main(); a restart is the safest
+    // way to retranslate every already-created widget.
+    auto* langMenu = viewMenu->addMenu(tr("&Language"));
+    auto* langGroup = new QActionGroup(this);
+    langGroup->setExclusive(true);
+    QSettings uiSettings(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI");
+    const QString currentLang = uiSettings.value("ui/language", "bg").toString().trimmed().toLower();
+    auto addLanguage = [&](const QString& code, const QString& label) {
+        QAction* act = langMenu->addAction(label);
+        act->setCheckable(true);
+        act->setChecked(currentLang == code);
+        langGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, code]() {
+            QSettings st(QSettings::defaultFormat(), QSettings::UserScope, "ArenaGUI", "ArenaGUI");
+            st.setValue("ui/language", code);
+            QMessageBox::information(this, tr("Language"),
+                tr("The language change will take effect after ArenaGUI is restarted."));
+        });
+    };
+    addLanguage(QStringLiteral("auto"), tr("Automatic (system language)"));
+    addLanguage(QStringLiteral("bg"), QStringLiteral("Български"));
+    addLanguage(QStringLiteral("en"), QStringLiteral("English"));
 
     auto* helpMenu = menuBar()->addMenu(tr("&Help"));
     helpMenu->addAction(property("updateAct").value<QAction*>());
@@ -2687,7 +2711,7 @@ void MainWindow::demoPosition() {
     boardFromGame();
     setInteractiveForTurn();
     board_->setThemeId("marble");
-    setStatusText(tr("Morphy � Duke of Brunswick, Paris Opera 1858"));
+    setStatusText(tr("Morphy – Duke of Brunswick, Paris Opera 1858"));
 }
 
 } // namespace arena
