@@ -379,7 +379,8 @@ AnalysisPanel::AnalysisPanel(QWidget* parent) : QWidget(parent) {
     fenRow->addWidget(fenValue_, 1);
     auto* copyFen = new QPushButton(tr("Copy"), info);
     copyFen->setToolTip(tr("Copy the FEN of this position"));
-    copyFen->setMaximumWidth(70);
+    // Let the button use its full size hint: a fixed 70 px width clipped the
+    // translated label ("Копирай" showed only its middle letters).
     fenRow->addWidget(copyFen);
     infoLay->addRow(makeKey(tr("FEN")), fenRow);
     connect(copyFen, &QPushButton::clicked, this, [this]() {

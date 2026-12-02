@@ -16,6 +16,9 @@ Download `ArenaGUI-3.0.2-win64.zip`, unpack it anywhere, and run `ArenaGUI.exe`.
   automatic system-language selection under *View → Language*.
 - Play and analyse chess games with UCI engines, including Chess960 (Fischer
   Random) castling in the engine protocol, notation and board play.
+- **Full game analysis** — evaluate every move of a played or loaded game,
+  with per-move verdicts, accuracy, average centipawn loss, mistake and
+  blunder counts, plus annotated-PGN export or apply (Ctrl+Shift+A).
 - **Tournaments** — round robin or gauntlet, multiple cycles, colour swaps,
   adjudication, opening books and resumable named tournaments.
 - **Parallel games** — run up to 32 tournament games at once; the featured game

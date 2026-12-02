@@ -100,6 +100,7 @@ private:
     void pasteFen();
     void savePgnDialog();
     void loadPgnDialog();
+    void analyzeGame();
     void loadNextDbGame();
     void loadPrevDbGame();
     void resignSide(int color);

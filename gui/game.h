@@ -121,6 +121,8 @@ public:
 
     const QString& startFen() const { return startFen_; }
 
+    bool isChess960() const { return startPos_.chess960; }
+
 
 
     int ply() const { return mainline_.size(); }

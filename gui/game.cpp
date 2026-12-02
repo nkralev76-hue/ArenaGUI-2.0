@@ -500,7 +500,7 @@ QString Game::pgn() const {
     };
     if (!root_->children.empty()) emitSeq(root_->children[0].get(), false);
     QString wrapped; int lineLen = 0;
-    const QStringList toks = body.split(QRegularExpression("\s+"), Qt::SkipEmptyParts);
+    const QStringList toks = body.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
     for (const QString& tk : toks) {
         if (lineLen + tk.size() > 78 && lineLen > 0) { wrapped += '\n'; lineLen = 0; }
         if (lineLen) { wrapped += ' '; ++lineLen; }
@@ -511,7 +511,7 @@ QString Game::pgn() const {
 }
 
 bool Game::loadPgn(const QString& text, QString* error) {
-    GameTags tags; QRegularExpression tagRe("\[([A-Za-z0-9_]+)\s+\"([^\"]*)\"\]");
+    GameTags tags; QRegularExpression tagRe(R"re(\[([A-Za-z0-9_]+)\s+"([^"]*)"\])re");
     auto itTag = tagRe.globalMatch(text); QString fen; QString variant;
     while (itTag.hasNext()) {
         auto m = itTag.next(); const QString key = m.captured(1), value = m.captured(2);

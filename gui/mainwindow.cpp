@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "dialogs/dialogs.h"
+#include "gameanalysis.h"
 #include "piecepainter.h"
 #include "livepgn.h"
 #include "openings.h"
@@ -320,6 +321,11 @@ void MainWindow::buildActions() {
     auto* savePgnAct = new QAction(tr("&Save PGN…"), this);
     savePgnAct->setShortcut(QKeySequence("Ctrl+S"));
     connect(savePgnAct, &QAction::triggered, this, &MainWindow::savePgnDialog);
+    auto* analyzeGameAct = new QAction(makeIcon("📊", QColor("#8fc7ff")), tr("Analyze &game…"), this);
+    analyzeGameAct->setShortcut(QKeySequence("Ctrl+Shift+A"));
+    analyzeGameAct->setToolTip(tr("Evaluate every move, show the mistakes and export an annotated PGN"));
+    connect(analyzeGameAct, &QAction::triggered, this, &MainWindow::analyzeGame);
+    setProperty("analyzeGameAct", QVariant::fromValue(analyzeGameAct));
     prevGameAct_ = new QAction(tr("&Previous game in database"), this);
     prevGameAct_->setShortcut(QKeySequence("Ctrl+Left"));
     connect(prevGameAct_, &QAction::triggered, this, &MainWindow::loadPrevDbGame);
@@ -516,6 +522,7 @@ void MainWindow::buildMenus() {
     gameMenu->addAction(property("copyPgnAct").value<QAction*>());
     gameMenu->addAction(gameActions_.value(6));
     gameMenu->addAction(gameActions_.value(5));
+    gameMenu->addAction(property("analyzeGameAct").value<QAction*>());
     gameMenu->addSeparator();
     gameMenu->addAction(property("quitAct").value<QAction*>());
 
@@ -2219,6 +2226,52 @@ void MainWindow::loadPgnDialog() {
         setStatusText(tr("PGN loaded at final position — you can continue playing (both sides)."));
     }
     refreshDbGamesList();
+}
+
+void MainWindow::analyzeGame() {
+    if (!game_ || game_->ply() == 0) {
+        QMessageBox::information(this, tr("Game analysis"),
+                                 tr("Play or load a game before starting the analysis."));
+        return;
+    }
+
+    // Analyze a frozen snapshot so a live game cannot change while the engine
+    // works through the mainline.
+    const QString snapshot = game_->pgn();
+    const bool clockWasRunning = game_->clockRunning();
+    if (clockWasRunning) game_->stopClock();
+    GameAnalysisDialog dialog(registry_, snapshot, whiteEngineId_, this);
+    dialog.exec();
+    if (clockWasRunning && gameInProgress_ && !game_->finished() && !game_->clockRunning())
+        game_->startClock(game_->position().stm);
+    if (!dialog.applyRequested()) return;
+
+    if (game_->pgn() != snapshot) {
+        QMessageBox::warning(this, tr("Game analysis"),
+                             tr("The game changed during the analysis, so the annotations were not applied."));
+        return;
+    }
+
+    const GameAnalysisResult& analysis = dialog.result();
+    {
+        QSignalBlocker blocker(game_);
+        for (const AnalyzedMove& move : analysis.moves) {
+            QString existing = game_->commentAt(move.ply);
+            const bool hadAnalysis = existing.contains(QStringLiteral("[ArenaGUI]"));
+            if (move.nag != 0) game_->setNag(move.ply, move.nag);
+            else if (hadAnalysis) game_->setNag(move.ply, 0);
+
+            const int marker = existing.indexOf(QStringLiteral("[ArenaGUI]"));
+            if (marker >= 0) existing = existing.left(marker).trimmed();
+            if (!move.comment.isEmpty())
+                existing = existing.isEmpty() ? move.comment
+                                              : existing + QLatin1Char(' ') + move.comment;
+            if (hadAnalysis || !move.comment.isEmpty()) game_->setComment(move.ply, existing);
+        }
+    }
+    game_->goToNode(game_->currentNode());
+    moveList_->refresh();
+    setStatusText(tr("Analysis annotations applied to the current game."));
 }
 
 void MainWindow::loadNextDbGame() {
