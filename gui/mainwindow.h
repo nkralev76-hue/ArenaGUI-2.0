@@ -120,6 +120,10 @@ private:
     void ensureBundledEngine();
     void setUiMode(int mode);
     void boardFromGame();
+    // Mirrors a position emitted by the tournament's featured game. The main
+    // window's own game_ is not the game on the board there, so everything
+    // (including the captured-pieces panel) has to be fed from this position.
+    void showTournamentPosition(const QString& fen, Move lastMove);
     // Crash recovery: an unfinished game is snapshotted to a small JSON file and
     // offered back on the next start. The file is removed on a normal exit.
     QString recoveryFilePath() const;

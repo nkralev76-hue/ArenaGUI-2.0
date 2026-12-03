@@ -830,6 +830,11 @@ void CapturedPiecesWidget::setPosition(const Position& pos) {
     update();
 }
 
+int CapturedPiecesWidget::capturedCount(int color, int pieceType) const {
+    if ((color != WHITE && color != BLACK) || pieceType < PAWN || pieceType > KING) return 0;
+    return (color == WHITE ? whiteCaps_ : blackCaps_).counts[pieceType];
+}
+
 void CapturedPiecesWidget::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);

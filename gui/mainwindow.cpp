@@ -2785,6 +2785,43 @@ void MainWindow::stopAll() {
 }
 
 // ------------------------------------------------------------------ tournament
+void MainWindow::showTournamentPosition(const QString& fen, Move lastMove) {
+    if (ignoreMoves_) return;
+    Position p;
+    if (!p.setFen(fen.toStdString())) return;
+    if (animEnabled_ && !lastMove.isNull()) board_->animateMove(lastMove, p.stm == WHITE ? BLACK : WHITE);
+    board_->setPosition(p);
+    board_->setLastMove(lastMove);
+    board_->setCheckSquare(p.inCheck() ? p.king(p.stm) : -1);
+    turnLabel_->setText(p.stm == WHITE ? tr("White to move") : tr("Black to move"));
+    if (!lastMove.isNull()) beep(lastMove.isCapture() ? 1 : 0);
+    moveList_->refresh();
+    updateOpeningLabel(tournament_ ? tournament_->currentGame() : nullptr);
+    // The captured panel is computed from the position on the board. During a
+    // tournament that position belongs to the featured tournament game, not to
+    // game_, which stays on the user's previous casual game.
+    if (captured_) captured_->setPosition(p);
+    if (engineStats_) {
+        if (Game* tg = (tournament_ ? tournament_->currentGame() : nullptr))
+            engineStats_->setPosition(p, tg->currentPly());
+        else
+            engineStats_->setPosition(p, -1);
+    }
+    // Keep the graph in sync with the tournament's own game. The main
+    // window's game_ stays on its own position during a tournament, so
+    // indexing the history by game_->currentPly() left the marker at the
+    // first move forever.
+    if (evalGraph_) {
+        if (Game* tg = (tournament_ ? tournament_->currentGame() : nullptr)) {
+            const int need = tg->ply() + 1;
+            if (evalHistory_.isEmpty()) evalHistory_ = {0};
+            if (evalHistory_.size() < need) evalHistory_.resize(need, evalHistory_.last());
+            else if (evalHistory_.size() > need) evalHistory_.resize(need);
+            evalGraph_->setHistory(evalHistory_, tg->currentPly());
+        }
+    }
+}
+
 void MainWindow::startTournament() {
     if (tournament_ && tournament_->running()) { setStatusText(tr("A tournament is already running.")); return; }
     const QString bookInfo = pgnBook_.isEmpty()
@@ -2940,36 +2977,7 @@ void MainWindow::startTournament() {
     });
     connect(tournament_, &TournamentRunner::standingsChanged, this, &MainWindow::refreshStandings);
     connect(tournament_, &TournamentRunner::gamePositionChanged, this, [this](const QString& fen, Move lastMove) {
-        if (ignoreMoves_) return;
-        Position p;
-        if (!p.setFen(fen.toStdString())) return;
-        if (animEnabled_ && !lastMove.isNull()) board_->animateMove(lastMove, p.stm == WHITE ? BLACK : WHITE);
-        board_->setPosition(p);
-        board_->setLastMove(lastMove);
-        board_->setCheckSquare(p.inCheck() ? p.king(p.stm) : -1);
-        turnLabel_->setText(p.stm == WHITE ? tr("White to move") : tr("Black to move"));
-        if (!lastMove.isNull()) beep(lastMove.isCapture() ? 1 : 0);
-        moveList_->refresh();
-        updateOpeningLabel(tournament_ ? tournament_->currentGame() : nullptr);
-        if (engineStats_) {
-            if (Game* tg = (tournament_ ? tournament_->currentGame() : nullptr))
-                engineStats_->setPosition(p, tg->currentPly());
-            else
-                engineStats_->setPosition(p, -1);
-        }
-        // Keep the graph in sync with the tournament's own game. The main
-        // window's game_ stays on its own position during a tournament, so
-        // indexing the history by game_->currentPly() left the marker at the
-        // first move forever.
-        if (evalGraph_) {
-            if (Game* tg = (tournament_ ? tournament_->currentGame() : nullptr)) {
-                const int need = tg->ply() + 1;
-                if (evalHistory_.isEmpty()) evalHistory_ = {0};
-                if (evalHistory_.size() < need) evalHistory_.resize(need, evalHistory_.last());
-                else if (evalHistory_.size() > need) evalHistory_.resize(need);
-                evalGraph_->setHistory(evalHistory_, tg->currentPly());
-            }
-        }
+        showTournamentPosition(fen, lastMove);
     });
     connect(tournament_, &TournamentRunner::engineSearchStarted, this, [this](int side, const QString& name, const QString& fen) {
         Position p;
@@ -3244,6 +3252,25 @@ void MainWindow::selfTest() {
         game_->newGame();
         whiteHuman_ = true;
         blackHuman_ = true;
+        boardFromGame();
+    }
+
+    // Captured pieces must be computed from the game shown on the board. The
+    // tournament drives that board through showTournamentPosition(), so this
+    // also guards the parallel-tournament case where game_ is a different game.
+    {
+        game_->newGame();
+        boardFromGame();
+        // After 1.e4 d5 2.exd5 Qxd5 3.Nc3 both sides have lost one pawn.
+        const QString captureFen =
+            "rnb1kbnr/ppp1pppp/8/3q4/8/2N5/PPPP1PPP/R1BQKBNR b KQkq - 1 3";
+        showTournamentPosition(captureFen, Move());
+        const int whitePawns = captured_ ? captured_->capturedCount(WHITE, PAWN) : -1;
+        const int blackPawns = captured_ ? captured_->capturedCount(BLACK, PAWN) : -1;
+        const int whiteKnights = captured_ ? captured_->capturedCount(WHITE, KNIGHT) : -1;
+        const bool follow = whitePawns == 1 && blackPawns == 1 && whiteKnights == 0;
+        selftestLog(QString("captured follow=%1 whitePawns=%2 blackPawns=%3 whiteKnights=%4")
+                        .arg(follow).arg(whitePawns).arg(blackPawns).arg(whiteKnights));
         boardFromGame();
     }
 

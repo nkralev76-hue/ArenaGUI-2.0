@@ -170,6 +170,9 @@ class CapturedPiecesWidget : public QWidget {
 public:
     explicit CapturedPiecesWidget(QWidget* parent = nullptr);
     void setPosition(const Position& pos);
+    // Number of pieces of `pieceType` captured by `color`. Used by the
+    // self-test to verify that the panel follows the displayed game.
+    int capturedCount(int color, int pieceType) const;
     void setPieceSet(const QString& setId) { pieceSetId_ = setId; update(); }
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
