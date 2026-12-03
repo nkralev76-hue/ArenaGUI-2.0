@@ -1,4 +1,4 @@
-# ArenaGUI 3.0.2
+# ArenaGUI 3.0.3
 
 ArenaGUI is a chess GUI for Windows, built with C++20 and Qt 6. It combines a
 classical Arena-style layout with a built-in UCI engine and tools for engine
@@ -8,7 +8,7 @@ testing.
 
 Prebuilt Windows x64 packages are available on the
 [Releases](https://github.com/nkralev76-hue/ArenaGUI-2.0/releases) page.
-Download `ArenaGUI-3.0.2-win64.zip`, unpack it anywhere, and run `ArenaGUI.exe`.
+Download `ArenaGUI-3.0.3-win64.zip`, unpack it anywhere, and run `ArenaGUI.exe`.
 
 ## Features
 
@@ -19,6 +19,9 @@ Download `ArenaGUI-3.0.2-win64.zip`, unpack it anywhere, and run `ArenaGUI.exe`.
 - **Full game analysis** — evaluate every move of a played or loaded game,
   with per-move verdicts, accuracy, average centipawn loss, mistake and
   blunder counts, plus annotated-PGN export or apply (Ctrl+Shift+A).
+- **Crash recovery** — the unfinished game is saved automatically; after a
+  crash or sudden shutdown, ArenaGUI offers to restore the moves, clocks,
+  annotations and engine sides.
 - **Tournaments** — round robin or gauntlet, multiple cycles, colour swaps,
   adjudication, opening books and resumable named tournaments.
 - **Parallel games** — run up to 32 tournament games at once; the featured game

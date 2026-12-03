@@ -32,10 +32,14 @@
 #include <QLabel>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScreen>
 #include <QSoundEffect>
 #include <QSpinBox>
@@ -54,6 +58,7 @@
 #include <QWheelEvent>
 #include <QLineEdit>
 #include <QtMath>
+#include <algorithm>
 #include <functional>
 #include <memory>
 
@@ -161,6 +166,7 @@ MainWindow::MainWindow(QWidget* parent)
     });
     connect(game_, &Game::gameEnded, this, [this](GameResult r, const QString& reason) {
         gameInProgress_ = false;
+        clearRecovery();
         board_->setInteractive(false);
         if (whiteEngine_) whiteEngine_->stop();
         if (blackEngine_) blackEngine_->stop();
@@ -177,8 +183,38 @@ MainWindow::MainWindow(QWidget* parent)
     boardFromGame();
     updateTurnIndicator();
     setStatusText(tr("Ready — press New Game (Ctrl+N) to start."));
-    restoreLastPgnDb();
+
+    // Autosave once a second while a game is active. The file is written only
+    // when something changed (or a clock is running), and QSaveFile keeps a
+    // power loss from leaving a truncated snapshot behind.
+    recoveryTimer_ = new QTimer(this);
+    recoveryTimer_->setInterval(1000);
+    connect(recoveryTimer_, &QTimer::timeout, this, [this]() {
+        if (restoringRecovery_ || !gameInProgress_ || game_->finished()) return;
+        if (recoveryDirty_ || game_->clockRunning()) saveRecovery();
+    });
+    recoveryTimer_->start();
+
+    // Wait for the window to appear before a modal restore prompt. If there is
+    // no unfinished game, keep the old behaviour of reopening the last PGN.
+    QTimer::singleShot(0, this, [this]() {
+        if (!maybeRestoreRecovery()) restoreLastPgnDb();
+    });
     QTimer::singleShot(3000, this, &MainWindow::maybeAutoCheckUpdates);
+
+    // Automated runs end with QApplication::quit(), which skips closeEvent().
+    // Clear their snapshot on the way out so a test cannot leave a prompt for
+    // the next interactive start. A force-killed process still keeps the file,
+    // which is exactly what the crash test needs.
+    const QStringList runArgs = QCoreApplication::arguments();
+    const QStringList automatedFlags = {QStringLiteral("--selftest"), QStringLiteral("--tourtest"),
+                                        QStringLiteral("--autoplay"), QStringLiteral("--screenshot")};
+    for (const QString& flag : automatedFlags) {
+        if (runArgs.contains(flag)) {
+            connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::clearRecovery);
+            break;
+        }
+    }
 }
 
 MainWindow::~MainWindow() {
@@ -1207,6 +1243,8 @@ void MainWindow::maybeAutoCheckUpdates() {
 void MainWindow::closeEvent(QCloseEvent* e) {
     saveSettings();
     stopAll();
+    // A normal exit is not a crash: do not offer this game on the next start.
+    clearRecovery();
     e->accept();
 }
 
@@ -1366,6 +1404,7 @@ void MainWindow::onPositionChanged() {
     // The analyser was only ever started once, so after a move it kept showing the
     // previous position and "Play engine move" replayed a stale (often illegal) move.
     if (analysisMode_ && gameInProgress_ && !game_->finished()) refreshAnalysisForPosition();
+    recoveryDirty_ = true;
 }
 
 void MainWindow::setInteractiveForTurn() {
@@ -1435,6 +1474,44 @@ void MainWindow::newGameDialog() {
               dlg.timeControl(), dlg.startFen(), dlg.isChess960() ? dlg.chess960Index() : -1);
 }
 
+EngineWorker* MainWindow::createGameEngine(int side, QString* error) {
+    if (side == WHITE ? whiteHuman_ : blackHuman_) return nullptr;
+    const QString id = side == WHITE ? whiteEngineId_ : blackEngineId_;
+    EngineProfile* profile = registry_->find(id);
+    if (!profile) {
+        if (error) *error = tr("Engine not found: %1").arg(id.isEmpty() ? tr("(not selected)") : id);
+        return nullptr;
+    }
+    auto* worker = new EngineWorker(*profile, this);
+    QString startError;
+    if (!worker->start(&startError)) {
+        if (error) *error = tr("%1: %2").arg(profile->name, startError);
+        worker->deleteLater();
+        return nullptr;
+    }
+    connect(worker, &EngineWorker::logLine, this, [this](const QString& text, bool fromEngine) {
+        if (fromEngine) analysis_->appendRaw(text);
+    });
+    connect(worker, &EngineWorker::info, this, [this, side](const EngineInfo& info) {
+        // Only the engine searching the *current* position may update the PV list
+        // and the eval bar. A pondering engine searches a future position (after
+        // the opponent's predicted reply), so mixing its lines in produced a PV
+        // that alternated between White's and Black's moves.
+        EngineWorker* active = side == WHITE ? whiteEngine_ : blackEngine_;
+        if (analysisMode_ || !active || active->isPondering()) return;
+        if (pendingEngineSide_ != side) return;
+        if (info.multipv == 1) updateEvalFromInfo(side, info);
+        analysis_->addInfo(info);
+    });
+    connect(worker, &EngineWorker::bestMove, this, [this, side](const QString& move, const QString& ponder) {
+        handleEngineBestMove(side, move, ponder);
+    });
+    connect(worker, &EngineWorker::engineDied, this, [this, side](const QString& reason) {
+        handleEngineDeath(side, reason);
+    });
+    return worker;
+}
+
 void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QString& blackId, bool blackHuman,
                            const TimeControl& tc, const QString& fen, int chess960Index, bool analyseMode) {
     stopAll();
@@ -1484,56 +1561,25 @@ void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QStrin
     setInteractiveForTurn();
 
     // workers
+    QString engineError;
     if (!whiteHuman) {
-        EngineProfile* p = registry_->find(whiteId);
-        if (!p) { QMessageBox::warning(this, tr("Engine"), tr("White engine not found.")); gameInProgress_ = false; return; }
-        whiteEngine_ = new EngineWorker(*p, this);
-        QString e2;
-        if (!whiteEngine_->start(&e2)) {
-            QMessageBox::warning(this, tr("Engine failed"), e2);
-            whiteEngine_ = nullptr;
-        } else {
-            connect(whiteEngine_, &EngineWorker::logLine, this, [this](const QString& t, bool fromEngine) {
-                if (fromEngine) analysis_->appendRaw(t);
-            });
-            connect(whiteEngine_, &EngineWorker::info, this, [this](const EngineInfo& i) {
-                // Only the engine searching the *current* position may update the PV list
-                // and the eval bar. A pondering engine searches a future position (after
-                // the opponent's predicted reply), so mixing its lines in produced a PV
-                // that alternated between White's and Black's moves.
-                if (analysisMode_ || !whiteEngine_ || whiteEngine_->isPondering()) return;
-                if (pendingEngineSide_ != WHITE) return;
-                if (i.multipv == 1) updateEvalFromInfo(WHITE, i);
-                analysis_->addInfo(i);
-            });
-            connect(whiteEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString& p) {
-                handleEngineBestMove(WHITE, m, p);
-            });
-            connect(whiteEngine_, &EngineWorker::engineDied, this, [this](const QString& r) { handleEngineDeath(WHITE, r); });
+        whiteEngine_ = createGameEngine(WHITE, &engineError);
+        if (!whiteEngine_) {
+            QMessageBox::warning(this, tr("Engine failed"), engineError);
+            stopAll();
+            gameInProgress_ = false;
+            clearRecovery();
+            return;
         }
     }
     if (!blackHuman) {
-        EngineProfile* p = registry_->find(blackId);
-        if (!p) { QMessageBox::warning(this, tr("Engine"), tr("Black engine not found.")); gameInProgress_ = false; return; }
-        blackEngine_ = new EngineWorker(*p, this);
-        QString e2;
-        if (!blackEngine_->start(&e2)) {
-            QMessageBox::warning(this, tr("Engine failed"), e2);
-            blackEngine_ = nullptr;
-        } else {
-            connect(blackEngine_, &EngineWorker::logLine, this, [this](const QString& t, bool fromEngine) {
-                if (fromEngine) analysis_->appendRaw(t);
-            });
-            connect(blackEngine_, &EngineWorker::info, this, [this](const EngineInfo& i) {
-                if (analysisMode_ || !blackEngine_ || blackEngine_->isPondering()) return;
-                if (pendingEngineSide_ != BLACK) return;
-                if (i.multipv == 1) updateEvalFromInfo(BLACK, i);
-                analysis_->addInfo(i);
-            });
-            connect(blackEngine_, &EngineWorker::bestMove, this, [this](const QString& m, const QString& p) {
-                handleEngineBestMove(BLACK, m, p);
-            });
-            connect(blackEngine_, &EngineWorker::engineDied, this, [this](const QString& r) { handleEngineDeath(BLACK, r); });
+        blackEngine_ = createGameEngine(BLACK, &engineError);
+        if (!blackEngine_) {
+            QMessageBox::warning(this, tr("Engine failed"), engineError);
+            stopAll();
+            gameInProgress_ = false;
+            clearRecovery();
+            return;
         }
     }
 
@@ -1542,6 +1588,10 @@ void MainWindow::startGame(const QString& whiteId, bool whiteHuman, const QStrin
         setStatusText(tr("Chess960 #%1 started: %2 vs %3").arg(chess960Index).arg(tags.white, tags.black));
     else
         setStatusText(tr("Game started: %1 vs %2").arg(tags.white, tags.black));
+    // Capture the starting position immediately; waiting for the first timer
+    // tick would lose the game if the program died right after New Game.
+    recoveryDirty_ = true;
+    saveRecovery();
     maybeStartEngine();
 }
 
@@ -2365,6 +2415,296 @@ void MainWindow::restoreLastPgnDb() {
     setStatusText(tr("Restored last database: game %1/%2").arg(dbGameIndex_+1).arg((int)dbGames_.size()));
 }
 
+// ---------------------------------------------------------------- crash recovery
+QString MainWindow::recoveryFilePath() const {
+    if (!recoveryPathOverride_.isEmpty()) return recoveryPathOverride_;
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dir.isEmpty()) dir = QDir::homePath() + "/.arenagui";
+    return QDir(dir).filePath("recovery.json");
+}
+
+QJsonObject MainWindow::recoverySnapshot() const {
+    QJsonObject out;
+    out["format"] = 1;
+    out["savedAt"] = QDateTime::currentDateTime().toString(Qt::ISODate);
+    out["pgn"] = game_->pgn();
+    out["white"] = game_->tags().white;
+    out["black"] = game_->tags().black;
+    out["event"] = game_->tags().event;
+    out["ply"] = game_->ply();
+    out["currentPly"] = game_->currentPly();
+    out["whiteHuman"] = whiteHuman_;
+    out["blackHuman"] = blackHuman_;
+    out["whiteEngine"] = whiteEngineId_;
+    out["blackEngine"] = blackEngineId_;
+    out["flipped"] = board_ && board_->flipped();
+    out["tcEnabled"] = game_->timeControl().enabled;
+    out["baseMs"] = double(game_->timeControl().baseMs);
+    out["incMs"] = double(game_->timeControl().incMs);
+    out["whiteMs"] = double(game_->remainingMs(WHITE));
+    out["blackMs"] = double(game_->remainingMs(BLACK));
+    out["clockRunning"] = game_->clockRunning();
+
+    // Child indices from the root to the node on screen. The PGN already keeps
+    // the variations, so this is enough to reopen the exact line after a crash.
+    QVector<int> indices;
+    for (MoveNode* n = game_->currentNode(); n && n->parent; n = n->parent) {
+        const auto& siblings = n->parent->children;
+        int index = -1;
+        for (int i = 0; i < (int)siblings.size(); ++i) {
+            if (siblings[i].get() == n) { index = i; break; }
+        }
+        if (index < 0) break;
+        indices.prepend(index);
+    }
+    QJsonArray path;
+    for (int index : indices) path.append(index);
+    out["path"] = path;
+
+    QJsonArray whiteClocks, blackClocks;
+    for (qint64 ms : game_->mainlineClockMs(WHITE)) whiteClocks.append(double(ms));
+    for (qint64 ms : game_->mainlineClockMs(BLACK)) blackClocks.append(double(ms));
+    out["mainlineWhiteMs"] = whiteClocks;
+    out["mainlineBlackMs"] = blackClocks;
+    return out;
+}
+
+void MainWindow::saveRecovery() {
+    if (restoringRecovery_ || !gameInProgress_ || game_->finished()) return;
+    const QString path = recoveryFilePath();
+    const QString dir = QFileInfo(path).absolutePath();
+    if (!QDir().mkpath(dir)) {
+        qWarning() << "[recovery] cannot create" << dir;
+        return;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        qWarning() << "[recovery] cannot open" << path << file.errorString();
+        return;
+    }
+    file.write(QJsonDocument(recoverySnapshot()).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        qWarning() << "[recovery] cannot write" << path << file.errorString();
+        return;
+    }
+    recoveryDirty_ = false;
+}
+
+void MainWindow::clearRecovery() {
+    const QString path = recoveryFilePath();
+    if (!path.isEmpty()) QFile::remove(path);
+    recoveryDirty_ = false;
+}
+
+bool MainWindow::maybeRestoreRecovery() {
+    // Automated runs must never be blocked by a modal prompt or touch the
+    // user's real recovery file.
+    const QStringList args = QCoreApplication::arguments();
+    const QStringList quietFlags = {QStringLiteral("--selftest"), QStringLiteral("--tourtest"),
+                                    QStringLiteral("--autoplay"), QStringLiteral("--screenshot"),
+                                    QStringLiteral("--updatecheck")};
+    for (const QString& flag : quietFlags) {
+        if (args.contains(flag)) return false;
+    }
+
+    const QString path = recoveryFilePath();
+    QFile file(path);
+    if (!file.exists()) return false;
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("Restore game"),
+                             tr("A recovery file was found but could not be read:\n%1").arg(path));
+        clearRecovery();
+        return true;
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    const QJsonObject snapshot = doc.object();
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject() ||
+        snapshot.value("pgn").toString().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("Restore game"),
+                             tr("The recovery file is damaged and will be removed."));
+        clearRecovery();
+        return true;
+    }
+
+    const QString white = snapshot.value("white").toString(tr("White"));
+    const QString black = snapshot.value("black").toString(tr("Black"));
+    const int moves = snapshot.value("ply").toInt();
+    const QDateTime savedAt = QDateTime::fromString(snapshot.value("savedAt").toString(), Qt::ISODate);
+    const QString when = savedAt.isValid() ? savedAt.toLocalTime().toString("dd.MM.yyyy HH:mm:ss")
+                                           : tr("unknown time");
+
+    QMessageBox box(this);
+    box.setWindowTitle(tr("Restore game"));
+    box.setIcon(QMessageBox::Question);
+    box.setText(tr("ArenaGUI did not close normally. Restore the unfinished game?"));
+    box.setInformativeText(tr("%1 – %2\n%3 moves · saved %4").arg(white, black).arg(moves).arg(when));
+    auto* restoreButton = box.addButton(tr("Restore"), QMessageBox::AcceptRole);
+    auto* discardButton = box.addButton(tr("Discard"), QMessageBox::DestructiveRole);
+    box.setDefaultButton(restoreButton);
+    box.exec();
+    if (box.clickedButton() == discardButton) {
+        clearRecovery();
+        return true;
+    }
+    if (box.clickedButton() != restoreButton) {
+        // Closing the dialog postpones the decision; leave the file in place.
+        return true;
+    }
+
+    QString error;
+    if (!restoreRecoverySnapshot(snapshot, &error)) {
+        QMessageBox::warning(this, tr("Restore game"),
+                             tr("The saved game could not be restored:\n%1").arg(error));
+        clearRecovery();
+    }
+    return true;
+}
+
+bool MainWindow::restoreRecoverySnapshot(const QJsonObject& snapshot, QString* error) {
+    const QString pgn = snapshot.value("pgn").toString();
+    if (pgn.trimmed().isEmpty()) {
+        if (error) *error = tr("The recovery file does not contain a game.");
+        return false;
+    }
+
+    restoringRecovery_ = true;
+    gameInProgress_ = false;
+    stopAll();
+
+    QString loadError;
+    if (!game_->loadPgn(pgn, &loadError)) {
+        restoringRecovery_ = false;
+        if (error) *error = loadError;
+        return false;
+    }
+
+    whiteHuman_ = snapshot.value("whiteHuman").toBool(true);
+    blackHuman_ = snapshot.value("blackHuman").toBool(true);
+    whiteEngineId_ = snapshot.value("whiteEngine").toString();
+    blackEngineId_ = snapshot.value("blackEngine").toString();
+
+    QStringList missingEngines;
+    auto checkEngine = [this, &missingEngines](int side) {
+        bool& human = side == WHITE ? whiteHuman_ : blackHuman_;
+        QString& id = side == WHITE ? whiteEngineId_ : blackEngineId_;
+        if (human) return;
+        if (!registry_->find(id)) {
+            missingEngines << (id.isEmpty() ? (side == WHITE ? tr("White engine") : tr("Black engine")) : id);
+            human = true;
+            id.clear();
+        }
+    };
+    checkEngine(WHITE);
+    checkEngine(BLACK);
+
+    TimeControl tc;
+    tc.enabled = snapshot.value("tcEnabled").toBool(false);
+    tc.baseMs = qint64(snapshot.value("baseMs").toDouble(180000));
+    tc.incMs = qint64(snapshot.value("incMs").toDouble(0));
+    if (tc.baseMs <= 0) tc.baseMs = 180000;
+    if (tc.incMs < 0) tc.incMs = 0;
+    game_->setTimeControl(tc);
+
+    auto clockArray = [](const QJsonArray& array) {
+        QVector<qint64> values;
+        values.reserve(array.size());
+        for (const QJsonValue& value : array) values.append(qint64(value.toDouble()));
+        return values;
+    };
+    game_->setMainlineClockMs(WHITE, clockArray(snapshot.value("mainlineWhiteMs").toArray()));
+    game_->setMainlineClockMs(BLACK, clockArray(snapshot.value("mainlineBlackMs").toArray()));
+
+    MoveNode* target = game_->rootNode();
+    bool pathOk = true;
+    for (const QJsonValue& value : snapshot.value("path").toArray()) {
+        const int index = value.toInt(-1);
+        if (!target || index < 0 || index >= (int)target->children.size()) { pathOk = false; break; }
+        target = target->children[index].get();
+    }
+    const int savedPly = std::clamp(snapshot.value("currentPly").toInt(game_->ply()), 0, game_->ply());
+    if (pathOk && target) game_->goToNode(target);
+    else game_->goToPly(savedPly);
+
+    if (snapshot.contains("whiteMs"))
+        game_->setRemaining(WHITE, qint64(snapshot.value("whiteMs").toDouble()));
+    if (snapshot.contains("blackMs"))
+        game_->setRemaining(BLACK, qint64(snapshot.value("blackMs").toDouble()));
+
+    gameInProgress_ = !game_->finished();
+    game_->stopClock();
+    if (gameInProgress_ && tc.enabled && snapshot.value("clockRunning").toBool(false) &&
+        game_->currentPly() == game_->ply()) {
+        game_->startClock(game_->position().stm);
+    }
+
+    auto fallbackToHuman = [this](int side) {
+        GameTags tags = game_->tags();
+        if (side == WHITE) { whiteHuman_ = true; whiteEngineId_.clear(); tags.white = tr("Human"); }
+        else { blackHuman_ = true; blackEngineId_.clear(); tags.black = tr("Human"); }
+        game_->setTags(tags);
+        whiteClock_->setPlayerName(game_->tags().white);
+        blackClock_->setPlayerName(game_->tags().black);
+    };
+
+    if (gameInProgress_) {
+        QString engineError;
+        if (!whiteHuman_) {
+            whiteEngine_ = createGameEngine(WHITE, &engineError);
+            if (!whiteEngine_) {
+                missingEngines << (whiteEngineId_.isEmpty() ? tr("White engine") : whiteEngineId_);
+                fallbackToHuman(WHITE);
+            }
+        }
+        if (!blackHuman_) {
+            blackEngine_ = createGameEngine(BLACK, &engineError);
+            if (!blackEngine_) {
+                missingEngines << (blackEngineId_.isEmpty() ? tr("Black engine") : blackEngineId_);
+                fallbackToHuman(BLACK);
+            }
+        }
+    }
+
+    if (whiteHuman_ && blackHuman_) game_->setMode(GameMode::HumanVsHuman);
+    else if (!whiteHuman_ && !blackHuman_) game_->setMode(GameMode::EngineVsEngine);
+    else game_->setMode(GameMode::HumanVsEngine);
+
+    const GameTags& tags = game_->tags();
+    whiteClock_->setPlayerName(tags.white);
+    blackClock_->setPlayerName(tags.black);
+    whiteClock_->setTimeMs(game_->remainingMs(WHITE));
+    blackClock_->setTimeMs(game_->remainingMs(BLACK));
+    whiteClock_->setLowTime(game_->remainingMs(WHITE) < 20000);
+    blackClock_->setLowTime(game_->remainingMs(BLACK) < 20000);
+    evalHistory_ = QVector<int>(game_->ply() + 1, 0);
+    evalBar_->setEval(0, false, 0);
+    evalBar_->setFlipped(snapshot.value("flipped").toBool(false));
+    evalLabel_->setText("0.00");
+    if (engineStats_) engineStats_->clear();
+    analysis_->clear();
+    board_->clearArrows();
+    board_->setFlipped(snapshot.value("flipped").toBool(false));
+    boardFromGame();
+    setInteractiveForTurn();
+    updateTurnIndicator();
+
+    restoringRecovery_ = false;
+    recoveryDirty_ = true;
+    qInfo() << "[recovery] restored game ply=" << game_->ply()
+            << "current=" << game_->currentPly()
+            << "clockRunning=" << game_->clockRunning();
+    setStatusText(gameInProgress_ ? tr("Game restored after an unexpected exit.")
+                                  : tr("Restored game from the recovery file."));
+    if (!missingEngines.isEmpty()) {
+        QMessageBox::warning(this, tr("Restore game"),
+                             tr("These engines are not available: %1\nThe game was restored with human control for those sides.")
+                                 .arg(missingEngines.join(", ")));
+    }
+    if (gameInProgress_) maybeStartEngine();
+    return true;
+}
+
 void MainWindow::refreshDbGamesList() {
     if (!dbGamesList_) return;
     dbGamesList_->clear();
@@ -2570,6 +2910,7 @@ void MainWindow::startTournament() {
     stopAll();
     if (tournament_) { tournament_->deleteLater(); tournament_ = nullptr; }
     gameInProgress_ = false;
+    clearRecovery();
     board_->setInteractive(false);
     tournament_ = new TournamentRunner(cfg, registry_, this);
     connect(tournament_, &TournamentRunner::logMessage, this, [this](const QString& t) {
@@ -2845,6 +3186,65 @@ void MainWindow::selfTest() {
                             .arg(pv.isEmpty() ? -1 : pv.first().to()));
         }
         analysis_->clear();
+    }
+
+    // Crash recovery round-trip: a game with a comment, a NAG, a side variation
+    // and running clocks must come back on the exact node with the same times.
+    {
+        recoveryPathOverride_ = QDir(QDir::tempPath()).filePath("arenagui-selftest/recovery.json");
+        QFile::remove(recoveryPathOverride_);
+        whiteHuman_ = true;
+        blackHuman_ = true;
+        whiteEngineId_.clear();
+        blackEngineId_.clear();
+        TimeControl rtc;
+        rtc.enabled = true;
+        rtc.baseMs = 60000;
+        rtc.incMs = 1000;
+        game_->setTimeControl(rtc);
+        game_->newGame();
+        game_->playSan("e4");
+        game_->playSan("e5");
+        game_->playSan("Nf3");
+        game_->playSan("Nc6");
+        game_->setComment(1, "recovery comment");
+        game_->setNag(1, 1);
+        game_->goToPly(2);
+        game_->playSan("Bc4");
+        game_->goToPly(2);
+        MoveNode* e5 = game_->rootNode()->children[0]->children[0].get();
+        if (e5 && e5->children.size() > 1) game_->goToNode(e5->children[1].get());
+        game_->setRemaining(WHITE, 41000);
+        game_->setRemaining(BLACK, 52000);
+        gameInProgress_ = true;
+        recoveryDirty_ = true;
+        saveRecovery();
+        QFile savedFile(recoveryPathOverride_);
+        const bool saved = savedFile.exists();
+        QJsonObject snapshot;
+        if (savedFile.open(QIODevice::ReadOnly))
+            snapshot = QJsonDocument::fromJson(savedFile.readAll()).object();
+        game_->newGame();
+        gameInProgress_ = false;
+        QString restoreError;
+        const bool restored = saved && restoreRecoverySnapshot(snapshot, &restoreError);
+        const bool variation = restored && game_->currentNode() &&
+                               game_->currentNode()->san == "Nf3";
+        const bool annotations = restored && game_->commentAt(1) == "recovery comment" &&
+                                 game_->nagAt(1) == 1;
+        const bool clocks = restored && game_->remainingMs(WHITE) == 41000 &&
+                            game_->remainingMs(BLACK) == 52000;
+        selftestLog(QString("recovery saved=%1 restored=%2 variation=%3 annotations=%4 clocks=%5 error=%6")
+                        .arg(saved).arg(restored).arg(variation).arg(annotations).arg(clocks)
+                        .arg(restoreError));
+        clearRecovery();
+        recoveryPathOverride_.clear();
+        gameInProgress_ = false;
+        game_->stopClock();
+        game_->newGame();
+        whiteHuman_ = true;
+        blackHuman_ = true;
+        boardFromGame();
     }
 
     setStatusText("SELFTEST starting");

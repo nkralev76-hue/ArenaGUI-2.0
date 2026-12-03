@@ -14,6 +14,7 @@
 #include <QMainWindow>
 #include <QVector>
 #include <QSettings>
+#include <QJsonObject>
 #include <random>
 
 class QLabel;
@@ -60,6 +61,7 @@ private:
     void newGameDialog();
     void startGame(const QString& whiteId, bool whiteHuman, const QString& blackId, bool blackHuman,
                    const TimeControl& tc, const QString& fen, int chess960Index = -1, bool analyseMode = false);
+    EngineWorker* createGameEngine(int side, QString* error);
     void endControlEngines();
     void stopAll();
     void stopEngineMatch();
@@ -118,6 +120,14 @@ private:
     void ensureBundledEngine();
     void setUiMode(int mode);
     void boardFromGame();
+    // Crash recovery: an unfinished game is snapshotted to a small JSON file and
+    // offered back on the next start. The file is removed on a normal exit.
+    QString recoveryFilePath() const;
+    QJsonObject recoverySnapshot() const;
+    void saveRecovery();
+    void clearRecovery();
+    bool maybeRestoreRecovery();
+    bool restoreRecoverySnapshot(const QJsonObject& snapshot, QString* error);
     bool enginePlayable(int side) const;
     bool humanFlagForSide(int side) const;
     QString engineNameFor(const QString& id) const;
@@ -200,6 +210,10 @@ private:
     QMenu* viewMenu_ = nullptr;
     bool loadingSettings_ = false;
     QTimer* flagTimer_ = nullptr;
+    QTimer* recoveryTimer_ = nullptr;
+    bool recoveryDirty_ = false;
+    bool restoringRecovery_ = false;
+    QString recoveryPathOverride_; // only used by the offscreen self-test
 
     QSettings settings_;
     QByteArray defaultWindowState_;

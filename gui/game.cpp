@@ -185,6 +185,22 @@ QString Game::uciMoveList() const {
     return list.join(' ');
 }
 
+QVector<qint64> Game::mainlineClockMs(int color) const {
+    QVector<qint64> out;
+    out.reserve(mainline_.size());
+    for (const MoveNode* n : mainline_)
+        out.append(color == WHITE ? n->wMsAfter : n->bMsAfter);
+    return out;
+}
+
+void Game::setMainlineClockMs(int color, const QVector<qint64>& values) {
+    const int count = std::min<int>(mainline_.size(), values.size());
+    for (int i = 0; i < count; ++i) {
+        if (color == WHITE) mainline_[i]->wMsAfter = values[i];
+        else mainline_[i]->bMsAfter = values[i];
+    }
+}
+
 bool Game::play(Move m, bool asVariation) {
     if (finished()) return false;
     // resolveMove keeps the castling flag. In Chess960 a king step and castling

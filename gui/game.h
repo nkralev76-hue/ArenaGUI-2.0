@@ -193,6 +193,12 @@ public:
 
     QString uciMoveOf(int i) const;
 
+    // Remaining clock time after every move of the main line. Used by the crash
+    // recovery file so browsing the restored game keeps the original times.
+    QVector<qint64> mainlineClockMs(int color) const;
+
+    void setMainlineClockMs(int color, const QVector<qint64>& values);
+
     // UCI string of the last played move, in the encoding of its position
     // (Chess960 castling is king-takes-rook).
     QString lastMoveUci() const { return lastMoveUci_; }
